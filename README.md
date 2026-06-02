@@ -11,7 +11,7 @@ human_TE_TSS.txt is required for the transposable element analysis (Extended Dat
 
 To reproduce Figure 2a, 2b and Extended Data Figure 2a, 2b, please run diff_puffin.ipynb.
 
-To reproduce Figure 4f, it is recommended to run GTEx_aging.R in a separate environment.
+To reproduce Figure 4f, it is recommended to run GTExV10_aging.R in a separate environment.
 
 To reproduce Figure 4a, 4b, please run CAGE_to_ANANSE.R in a separate environment, and then execute run_ananse.sh in the terminal. For details, please refer to the ANANSE user manual:
 https://anansepy.readthedocs.io/en/master/
