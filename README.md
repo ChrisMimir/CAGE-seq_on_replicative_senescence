@@ -16,6 +16,6 @@ To reproduce Figure 4f, it is recommended to run GTExV10_aging.R in a separate e
 To reproduce Figure 4a, 4b, please run CAGE_to_ANANSE.R in a separate environment, and then execute run_ananse.sh in the terminal. For details, please refer to the ANANSE user manual:
 https://anansepy.readthedocs.io/en/master/
 
-To reproduce Extended Data Figure 2c, run CLIPNET (Extended Data Figure 2c).txt first, and then convert the output format in diff_puffin.ipynb. For the detail usage, please refer to CLIPNET repository (https://github.com/Danko-Lab/clipnet/) and tfmodisco repository (https://github.com/kundajelab/tfmodisco)
+
 
 
