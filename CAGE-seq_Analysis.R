@@ -52,6 +52,7 @@ library(TFBSTools)
 library(motifmatchr)
 library(pathview)
 library(clusterProfiler)
+library(ggrepel)
 
 # Bioconductor data packages
 library(BSgenome.Hsapiens.UCSC.hg38)
@@ -1092,11 +1093,16 @@ sen_seqs %>%
   as.character %>%
   split(rowData(s_highTSSs)$shape) %>%
   ggseqlogo(data = ., ncol = 2, nrow = 1) +
-  scale_y_continuous(limits = c(0, 0.5)) +
+  scale_y_continuous(limits = c(0, 0.6)) +
   theme_logo() +
-  theme(axis.title.x = element_blank(),
-        axis.text.x = element_blank(),
-        axis.ticks.x = element_blank())
+  theme(
+    axis.title.x = element_blank(),
+    axis.text.x  = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.y = element_blank(), 
+    axis.text.y  = element_blank(), 
+    axis.ticks.y = element_blank()  
+  )
 
 young_seqs <- y_highTSSs %>%
   rowRanges() %>%
@@ -1108,11 +1114,16 @@ young_seqs %>%
   as.character %>%
   split(rowData(y_highTSSs)$shape) %>%
   ggseqlogo(data = ., ncol = 2, nrow = 1) +
-  scale_y_continuous(limits = c(0, 0.5)) +
+  scale_y_continuous(limits = c(0, 0.6)) +
   theme_logo() +
-  theme(axis.title.x = element_blank(),
-        axis.text.x = element_blank(),
-        axis.ticks.x = element_blank())
+  theme(
+    axis.title.x = element_blank(),
+    axis.text.x  = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.y = element_blank(), 
+    axis.text.y  = element_blank(), 
+    axis.ticks.y = element_blank()  
+  )
 
 #--------------------------------
 
@@ -1303,11 +1314,16 @@ sen_seqs %>%
   as.character %>%
   split(rowData(s_highTSSs)$shape) %>%
   ggseqlogo(data = ., ncol = 2, nrow = 1) +
-  scale_y_continuous(limits = c(0, 0.5)) +
+  scale_y_continuous(limits = c(0, 0.3)) +
   theme_logo() +
-  theme(axis.title.x = element_blank(),
-        axis.text.x = element_blank(),
-        axis.ticks.x = element_blank())
+  theme(
+    axis.title.x = element_blank(),
+    axis.text.x  = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.y = element_blank(), 
+    axis.text.y  = element_blank(), 
+    axis.ticks.y = element_blank()  
+  )
 
 young_seqs <- y_highTSSs %>%
   rowRanges() %>%
@@ -1319,17 +1335,22 @@ young_seqs %>%
   as.character %>%
   split(rowData(y_highTSSs)$shape) %>%
   ggseqlogo(data = ., ncol = 2, nrow = 1) +
-  scale_y_continuous(limits = c(0, 0.5)) +
+  scale_y_continuous(limits = c(0, 0.3)) +
   theme_logo() +
-  theme(axis.title.x = element_blank(),
-        axis.text.x = element_blank(),
-        axis.ticks.x = element_blank())
+  theme(
+    axis.title.x = element_blank(),
+    axis.text.x  = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.y = element_blank(), # 隐藏 Y 轴标题 (bits)
+    axis.text.y  = element_blank(), # 隐藏 Y 轴刻度数字 (0, 0.5 等)
+    axis.ticks.y = element_blank()  # 隐藏 Y 轴刻度线
+  )
 
 #--------------------------------
-sharp_up_freq <- get_global_freq(sen_seqs[rowData(s_highTSSs)$shape == "Sharp"], "Sharp", "p09_UP")
-sharp_down_freq <- get_global_freq(young_seqs[rowData(y_highTSSs)$shape == "Sharp"], "Sharp", "p03_UP")
-broad_up_freq <- get_global_freq(sen_seqs[rowData(s_highTSSs)$shape == "Broad"], "Broad", "p09_UP")
-broad_down_freq <- get_global_freq(young_seqs[rowData(y_highTSSs)$shape == "Broad"], "Broad", "p03_UP")
+sharp_up_freq <- get_global_freq(sen_seqs[rowData(s_highTSSs)$shape == "Sharp"], "Sharp", "p16_UP")
+sharp_down_freq <- get_global_freq(young_seqs[rowData(y_highTSSs)$shape == "Sharp"], "Sharp", "p12_UP")
+broad_up_freq <- get_global_freq(sen_seqs[rowData(s_highTSSs)$shape == "Broad"], "Broad", "p16_UP")
+broad_down_freq <- get_global_freq(young_seqs[rowData(y_highTSSs)$shape == "Broad"], "Broad", "p12_UP")
 
 plot_data <- bind_rows(sharp_up_freq, sharp_down_freq, broad_up_freq, broad_down_freq)
 
@@ -1498,14 +1519,121 @@ plotTracks(
   sizes = c(1.0, rep(1, length(ordered_tracks)), 1.0) 
 )
 
+#----------------------------------------------------------
+## Generating source data for Figure 3 ##
 #--------------------------------------------------------------
+# Extract results
+res <- results(dds,
+               contrast = c("Class", "p16", "p12"),
+               alpha = 0.05, 
+               independentFiltering = TRUE, 
+               tidy = TRUE) %>%
+  bind_cols(as.data.frame(rowData(RSE))) %>%
+  as_tibble()
 
-#---------------------output fasta-----------------------------
+res %>%
+  top_n(n = -10, wt = padj) %>%
+  dplyr::select(cluster = row, 
+                clusterType, 
+                txType, 
+                baseMean, 
+                log2FoldChange, 
+                padj) %>%
+  knitr::kable(caption = "Top differentially expressed TSS and enhancer candidates") 
+
+tss_ovy <- res
+
+res_ovy <- subset(tss_ovy, clusterType == "TSS")
+res_up <- subset(res_ovy, padj < 0.05 & log2FoldChange > 0) 
+res_down<-subset(res_ovy, padj < 0.05 & log2FoldChange < 0) 
+
+# Select highly expressed TSSs
+highTSSs <- subset(RSE, clusterType == 'TSS' & score / ncol(RSE) >= 10)
+
+# Calculate IQR as 10%-90% interval 
+highTSSs <- calcShape(highTSSs, 
+                      pooled = CTSSs, 
+                      shapeFunction = shapeIQR, 
+                      lower = 0.10, 
+                      upper = 0.90)
+
+highTSSs %>%
+  rowData() %>%
+  as.data.frame() %>%
+  ggplot(aes(x = IQR)) +
+  geom_histogram(binwidth = 1, 
+                 fill = "hotpink", 
+                 alpha = 0.75) +
+  geom_vline(xintercept = 8, 
+             linetype = "dashed", 
+             alpha = 0.75, 
+             color = "black") +
+  facet_zoom(xlim = c(0,100)) +
+  labs(x = "10-90% IQR", 
+       y = "Frequency")
+
+# Divide into groups
+rowData(highTSSs)$shape <- ifelse(rowData(highTSSs)$IQR < 8, "Sharp", "Broad")
+
+# Count group sizes
+table(rowData(highTSSs)$shape)
+
+avg_width <- highTSSs %>%
+  rowData() %>%
+  as.data.frame() %>%
+  group_by(shape) %>%
+  summarise(avg_width = mean(IQR))
+avg_width
+
+y_index <- res_down$row
+s_index <- res_up$row
+s_highTSSs <- highTSSs[rownames(highTSSs) %in% s_index, ]
+y_highTSSs<-highTSSs[rownames(highTSSs) %in% y_index , ]
+
+sen_seqs <- s_highTSSs %>%
+  rowRanges() %>%
+  swapRanges() %>%
+  promoters(upstream = 40, downstream = 10) %>%
+  getSeq(bsg, .)
+
+sen_seqs %>%
+  as.character %>%
+  split(rowData(s_highTSSs)$shape) %>%
+  ggseqlogo(data = ., ncol = 2, nrow = 1) +
+  scale_y_continuous(limits = c(0, 0.4)) +
+  theme_logo() +
+  theme(axis.title.x = element_blank(),
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank())
+
+young_seqs <- y_highTSSs %>%
+  rowRanges() %>%
+  swapRanges() %>%
+  promoters(upstream = 40, downstream = 10) %>%
+  getSeq(bsg, .)
+
+young_seqs %>%
+  as.character %>%
+  split(rowData(y_highTSSs)$shape) %>%
+  ggseqlogo(data = ., ncol = 2, nrow = 1) +
+  scale_y_continuous(limits = c(0, 0.4)) +
+  theme_logo() +
+  theme(axis.title.x = element_blank(),
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank())
+
+#-------------------output---------------------
+s_sharp <- subset(s_highTSSs, rowData(s_highTSSs)$shape == "Sharp")
+y_sharp <- subset(y_highTSSs, rowData(y_highTSSs)$shape == "Sharp")
+s_broad <- subset(s_highTSSs, rowData(s_highTSSs)$shape == "Broad")
+y_broad <- subset(y_highTSSs, rowData(y_highTSSs)$shape == "Broad")
+
+distance <- 500
 #sen_sharp
 s_seqs <- s_sharp %>%
   rowRanges() %>%
   swapRanges() %>%
-  promoters(upstream = 500, downstream = 500) %>%
+  promoters(upstream = distance, downstream = distance) %>%
   getSeq(bsg, .)
 
 up_values <- res_up$log2FoldChange
@@ -1513,13 +1641,13 @@ names(up_values) <- res_up$row
 matched_lfc <- up_values[rownames(s_sharp)]
 names(s_seqs) <- paste0(names(s_seqs), "_log2FC_", round(matched_lfc, 3))
 
-writeXStringSet(s_seqs, filepath =  "sen_sharp_TSS_sequences.fasta")
+writeXStringSet(s_seqs, filepath =  "p16_sen_sharp_TSS_sequences_clipnet.fasta")
 
 #young_sharp
 y_seqs <- y_sharp %>%
   rowRanges() %>%
   swapRanges() %>%
-  promoters(upstream = 500, downstream = 500) %>%
+  promoters(upstream = distance, downstream = distance) %>%
   getSeq(bsg, .)
 
 down_values <- res_down$log2FoldChange
@@ -1527,13 +1655,13 @@ names(down_values) <- res_down$row
 matched_young_lfc <- down_values[rownames(y_sharp)]
 names(y_seqs) <- paste0(names(y_seqs), "_log2FC_", round(matched_young_lfc, 3))
 
-writeXStringSet(y_seqs, filepath =  "young_sharp_TSS_sequences.fasta")
+writeXStringSet(y_seqs, filepath =  "p12_young_sharp_TSS_sequences.fasta")
 
 #sen_broad
 s_broad_seqs <- s_broad %>%
   rowRanges() %>%
   swapRanges() %>%
-  promoters(upstream = 1000, downstream = 1000) %>%
+  promoters(upstream = distance, downstream = distance) %>%
   getSeq(bsg, .)
 
 up_values <- res_up$log2FoldChange
@@ -1541,13 +1669,13 @@ names(up_values) <- res_up$row
 matched_lfc <- up_values[rownames(s_broad)]
 names(s_broad_seqs) <- paste0(names(s_broad_seqs), "_log2FC_", round(matched_lfc, 3))
 
-writeXStringSet(s_broad_seqs, filepath =  "sen_broad_TSS_sequences.fasta")
+writeXStringSet(s_broad_seqs, filepath =  "p16_sen_broad_TSS_sequences.fasta")
 
 #young_broad
 y_broad_seqs <- y_broad %>%
   rowRanges() %>%
   swapRanges() %>%
-  promoters(upstream = 1000, downstream = 1000) %>%
+  promoters(upstream = distance, downstream = distance) %>%
   getSeq(bsg, .)
 
 down_values <- res_down$log2FoldChange
@@ -1555,5 +1683,303 @@ names(down_values) <- res_down$row
 matched_young_lfc <- down_values[rownames(y_broad)]
 names(y_broad_seqs) <- paste0(names(y_broad_seqs), "_log2FC_", round(matched_young_lfc, 3))
 
-writeXStringSet(y_broad_seqs, filepath =  "young_broad_TSS_sequences.fasta")
-            
+writeXStringSet(y_broad_seqs, filepath =  "p12_young_broad_TSS_sequences.fasta")
+#----------------------------------------------------------------
+#Generating source data for Figure 6d
+#----------------------------------------------------------------
+
+library(GenomicRanges)
+library(Gviz)
+library(rtracklayer)
+
+# ============================================================
+# 0. Basic settings
+# ============================================================
+plot_region <- GRanges(
+  seqnames = "chr12",
+  ranges = IRanges(start = 53380000, end = 53380950),
+  strand = "*"
+)
+
+# ============================================================
+# 1. CAGE CTSS
+# ============================================================
+CTSSs_sub <- subsetByOverlaps(CTSSs, plot_region)
+
+groups <- c("p03", "p09", "p12", "p16")
+CTSSs_sub <- CTSSs_sub[, CTSSs_sub$Class %in% groups]
+
+tracks_list <- list()
+cage_max <- 0
+
+for (grp in groups) {
+  ctss_grp <- CTSSs_sub[, CTSSs_sub$Class == grp]
+  ctss_grp <- calcPooled(ctss_grp)
+  tmp_max <- max(assay(ctss_grp, "TPM"), na.rm = TRUE)
+  if (is.finite(tmp_max)) cage_max <- max(cage_max, tmp_max)
+}
+
+if (!is.finite(cage_max) || cage_max <= 0) cage_max <- 1
+cage_ylim <- c(-cage_max * 1.05, cage_max * 1.05)
+
+for (grp in groups) {
+  ctss_grp <- CTSSs_sub[, CTSSs_sub$Class == grp]
+  ctss_grp <- calcPooled(ctss_grp)
+  dt <- trackCTSS(ctss_grp, name = grp)
+  displayPars(dt) <- list(
+    ylim = cage_ylim,
+    rotation.title = 0,
+    just.title = "right",
+    background.title = "transparent",
+    col.border.title = "transparent",
+    col.title = "black",
+    cex.title = 1.0,
+    cex.axis = 0.8,
+    lwd = 1.5,
+    col = c("#00BFC4", "#F8766D"),
+    fontfamily = "Arial",
+    fontfamily.title = "Arial"
+  )
+  tracks_list[[grp]] <- dt
+}
+
+# ============================================================
+# 2. Genome axis
+# ============================================================
+axis_track <- GenomeAxisTrack(fontsize = 12)
+
+displayPars(axis_track) <- list(
+  labelPos = "alternating",
+  cex.axis = 0.8,
+  fontfamily = "Arial",
+  fontcolor = "black",
+  col.axis = "black",
+  distFromAxis = 1
+)
+
+# ============================================================
+# 3. GENCODE transcript annotation
+# ============================================================
+displayPars(tx_track) <- list(
+  col = "#4D4D4D",
+  fill = "#D9D9D9",
+  col.line = "#4D4D4D",
+  shape = "arrow",
+  lwd = 1,
+  rotation.title = 0,
+  just.title = "right",
+  background.title = "transparent",
+  col.border.title = "transparent",
+  col.title = "black",
+  cex.title = 1.0,
+  fontfamily.title = "Arial",
+  fontfamily.group = "Arial",
+  fontsize.group = 12
+)
+
+# ============================================================
+# 4. Import Ribo-seq BigWig
+# ============================================================
+ribo_plus_file <- "C:/Users/Jiaqi/Documents/Code/R/aging/TransCODE_GENCODE_v45_RiboSeqORFs_Human_BodyMap_all_forward.bigWig"
+
+ribo_plus_bw <- BigWigFile(ribo_plus_file)
+
+# ============================================================
+# 5. Check Ribo-seq BigWig
+# ============================================================
+cat("\n============================================\n")
+cat("Checking Ribo-seq BigWig chromosome information\n")
+cat("============================================\n")
+
+plus_seqinfo <- seqinfo(ribo_plus_bw)
+print(plus_seqinfo)
+
+if (!"chr12" %in% seqnames(plus_seqinfo)) {
+  stop(
+    paste0(
+      "\nERROR: 'chr12' was not found in the Ribo-seq BigWig.\n",
+      "Available chromosome names include:\n",
+      paste(head(seqnames(plus_seqinfo), 20), collapse = ", "),
+      "\n"
+    )
+  )
+}
+
+# ============================================================
+# 6. Extract Ribo-seq forward signal
+# ============================================================
+ribo_plus_gr <- import(
+  ribo_plus_bw,
+  which = plot_region,
+  as = "GRanges"
+)
+
+# ============================================================
+# 7. Check Ribo-seq signal
+# ============================================================
+cat("\n============================================\n")
+cat("Ribo-seq signal summary\n")
+cat("============================================\n")
+
+cat(
+  "Forward strand intervals:",
+  length(ribo_plus_gr),
+  "\n"
+)
+
+if (length(ribo_plus_gr) > 0) {
+  cat(
+    "Forward maximum signal:",
+    max(mcols(ribo_plus_gr)[[1]], na.rm = TRUE),
+    "\n"
+  )
+} else {
+  cat("No forward-strand Ribo-seq signal detected.\n")
+}
+
+# ============================================================
+# 8. Identify score column
+# ============================================================
+get_bw_score <- function(gr) {
+  if (length(gr) == 0) return(numeric(0))
+  
+  score_candidates <- c(
+    "score",
+    "Score",
+    "signal",
+    "Signal",
+    "value",
+    "Value"
+  )
+  
+  available <- score_candidates[
+    score_candidates %in% colnames(mcols(gr))
+  ]
+  
+  if (length(available) == 0) {
+    stop(
+      paste0(
+        "Could not identify the signal column in the BigWig.\n",
+        "Available columns are: ",
+        paste(colnames(mcols(gr)), collapse = ", ")
+      )
+    )
+  }
+  
+  mcols(gr)[[available[1]]]
+}
+
+ribo_plus_score <- get_bw_score(ribo_plus_gr)
+
+# ============================================================
+# 9. Increase Ribo-seq signal for visualization
+# ============================================================
+ribo_scale <- 5
+
+ribo_plus_score_plot <- ribo_plus_score * ribo_scale
+
+ribo_max <- max(
+  ribo_plus_score_plot,
+  na.rm = TRUE
+)
+
+if (!is.finite(ribo_max) || ribo_max <= 0) {
+  ribo_max <- 1
+}
+
+ribo_ylim <- c(
+  0,
+  ribo_max * 1.05
+)
+
+# ============================================================
+# 10. Create Ribo-seq track
+# ============================================================
+ribo_plus_track <- DataTrack(
+  range = ribo_plus_gr,
+  data = ribo_plus_score_plot,
+  genome = "hg38",
+  chromosome = "chr12",
+  name = "Ribo-seq",
+  type = "histogram",
+  ylim = ribo_ylim,
+  from = start(plot_region),
+  to = end(plot_region)
+)
+
+displayPars(ribo_plus_track) <- list(
+  rotation.title = 0,
+  just.title = "right",
+  background.title = "transparent",
+  col.border.title = "transparent",
+  col.title = "black",
+  cex.title = 1.0,
+  fill = "#4D4D4D",
+  col = "#4D4D4D",
+  lwd = 0,
+  cex.axis = 0.8,
+  fontfamily = "Arial",
+  fontfamily.title = "Arial"
+)
+
+# ============================================================
+# 11. Arrange tracks
+# ============================================================
+ordered_tracks <- tracks_list[groups]
+
+# ============================================================
+# 12. Final plot
+# ============================================================
+plotTracks(
+  c(
+    list(axis_track),
+    ordered_tracks,
+    list(ribo_plus_track),
+    list(tx_track)
+  ),
+  from = start(plot_region),
+  to = end(plot_region),
+  chromosome = "chr12",
+  title.width = 0.6,
+  margin = 10,
+  innerMargin = 4,
+  fontsize = 16,
+  sizes = c(
+    1.0,
+    rep(1, length(ordered_tracks)),
+    1.2,
+    1.2
+  )
+)
+
+
+cairo_pdf(
+  "SP1_CAGE_Ribo.pdf",
+  width = 12,
+  height = 8,
+  family = "Arial"
+)
+
+plotTracks(
+  c(
+    list(axis_track),
+    ordered_tracks,
+    list(ribo_plus_track),
+    list(tx_track)
+  ),
+  from = start(plot_region),
+  to = end(plot_region),
+  chromosome = "chr12",
+  title.width = 0.6,
+  margin = 10,
+  innerMargin = 4,
+  fontsize = 16,
+  sizes = c(
+    1.0,
+    rep(1, length(ordered_tracks)),
+    1.2,
+    1.2
+  )
+)
+
+dev.off()
