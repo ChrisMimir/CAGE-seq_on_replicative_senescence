@@ -2,7 +2,7 @@ if (!require("BiocManager", quietly = TRUE))
   install.packages("BiocManager")
 BiocManager::install(version = "3.18")
 
-#删除所有包
+# Remove all objects from the environment
 # remove.packages(row.names(installed.packages()))
 
 # install required packages
@@ -1235,6 +1235,118 @@ ggplot(final_df, aes(x = Base, y = Ratio, fill = Passage)) +
     legend.position = "top",
     plot.title = element_text(hjust = 0.5, size = 16, face = "bold")
   )
+
+# ==============================================================================
+# 1. Base R function to calculate GC content (%) for each individual sequence
+# ==============================================================================
+get_per_seq_gc <- function(seqs, shape_group, passage_label) {
+  # Use "letters", the correct argument name for Biostrings::alphabetFrequency
+  counts_mat <- letterFrequency(seqs, letters = c("A", "C", "G", "T"))
+  
+  # Calculate the GC proportion for each sequence as (G + C) / total bases
+  total_bases <- rowSums(counts_mat)
+  gc_per_seq <- (counts_mat[, "G"] + counts_mat[, "C"]) / total_bases * 100
+  
+  data.frame(
+    GC_Content = gc_per_seq,
+    Shape = shape_group,
+    Passage = passage_label
+  )
+}
+
+# ==============================================================================
+# 2. Extract GC content for individual sequences in the current passage contrast
+# ==============================================================================
+sharp_sen_gc   <- get_per_seq_gc(sen_seqs[rowData(s_highTSSs)$shape == "Sharp"], "Sharp", "P9 (Up)")
+sharp_young_gc <- get_per_seq_gc(young_seqs[rowData(y_highTSSs)$shape == "Sharp"], "Sharp", "P3 (Down)")
+
+broad_sen_gc   <- get_per_seq_gc(sen_seqs[rowData(s_highTSSs)$shape == "Broad"], "Broad", "P9 (Up)")
+broad_young_gc <- get_per_seq_gc(young_seqs[rowData(y_highTSSs)$shape == "Broad"], "Broad", "P3 (Down)")
+
+# Combine the GC values into a single data frame
+gc_stat_df <- bind_rows(sharp_sen_gc, sharp_young_gc, broad_sen_gc, broad_young_gc) %>%
+  mutate(
+    Passage = factor(Passage, levels = c("P3 (Down)", "P9 (Up)")),
+    Shape = factor(Shape, levels = c("Sharp", "Broad"))
+  )
+
+# ==============================================================================
+# 3. Calculate P values using base R wilcox.test without additional packages
+# ==============================================================================
+p_sharp <- wilcox.test(GC_Content ~ Passage, 
+                       data = filter(gc_stat_df, Shape == "Sharp"))$p.value
+
+p_broad <- wilcox.test(GC_Content ~ Passage, 
+                       data = filter(gc_stat_df, Shape == "Broad"))$p.value
+
+# Create a data frame for P-value labels and their coordinates
+p_labels_df <- data.frame(
+  Shape = factor(c("Sharp", "Broad"), levels = c("Sharp", "Broad")),
+  # Format P values (e.g., p = 0.0012 or p < 0.0001)
+  p_text = c(
+    if_else(p_sharp < 0.0001, "p < 0.0001", sprintf("p = %.4f", p_sharp)),
+    if_else(p_broad < 0.0001, "p < 0.0001", sprintf("p = %.4f", p_broad))
+  ),
+  x = 1.5,
+  y = 75 # Set the y-axis position of the label
+)
+
+# ==============================================================================
+# 4. Plot with ggplot2 (choose either boxplots or bar plots)
+# ==============================================================================
+
+# Option A: Boxplots showing the distributions
+p_gc_box <- ggplot(gc_stat_df, aes(x = Passage, y = GC_Content, fill = Passage)) +
+  geom_boxplot(width = 0.4, alpha = 0.8, color = "black", outlier.shape = NA) +
+  facet_wrap(~Shape) +
+  scale_fill_manual(values = c("P3 (Down)" = "#00AFBB", "P9 (Up)" = "#F8766D")) +
+  # Automatically add P-value annotations for the two-group comparisons
+  geom_text(data = p_labels_df, aes(x = x, y = y, label = p_text), 
+            inherit.aes = FALSE, fontface = "bold", size = 4) +
+  scale_y_continuous(limits = c(0, 85), breaks = seq(0, 80, 20)) +
+  labs(
+    title = "GC Content Comparison in Promoter Regions",
+    subtitle = "Statistical significance evaluated per TSS locus (Wilcoxon rank-sum test)",
+    x = NULL,
+    y = "GC Content (%)"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    strip.text = element_text(size = 12, face = "bold"),
+    axis.text = element_text(size = 10, color = "black"),
+    axis.title = element_text(face = "bold"),
+    legend.position = "none",
+    plot.title = element_text(face = "bold", hjust = 0.5)
+  )
+
+print(p_gc_box)
+
+# ------------------------------------------------------------------------------
+
+# Option B: Classic bar plots (mean ± SEM) with P values
+p_gc_bar <- ggplot(gc_stat_df, aes(x = Passage, y = GC_Content, fill = Passage)) +
+  stat_summary(fun = mean, geom = "bar", width = 0.5, color = "black", alpha = 0.85) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2, linewidth = 0.6) +
+  facet_wrap(~Shape) +
+  scale_fill_manual(values = c("P3 (Down)" = "#00AFBB", "P9 (Up)" = "#F8766D")) +
+  geom_text(data = p_labels_df, aes(x = x, y = y, label = p_text), 
+            inherit.aes = FALSE, fontface = "bold", size = 4) +
+  scale_y_continuous(expand = c(0, 0), limits = c(0, 85)) +
+  labs(
+    title = "Mean GC Content in promoter region",
+    x = NULL,
+    y = "Mean GC Content (%) ± SEM"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    strip.text = element_text(size = 12, face = "bold"),
+    axis.text = element_text(size = 10, color = "black"),
+    axis.title = element_text(face = "bold"),
+    legend.position = "none",
+    plot.title = element_text(face = "bold", hjust = 0.5)
+  )
+
+print(p_gc_bar)
 #---------------------------
 # Extract results
 res <- results(dds,
@@ -1341,9 +1453,9 @@ young_seqs %>%
     axis.title.x = element_blank(),
     axis.text.x  = element_blank(),
     axis.ticks.x = element_blank(),
-    axis.title.y = element_blank(), # 隐藏 Y 轴标题 (bits)
-    axis.text.y  = element_blank(), # 隐藏 Y 轴刻度数字 (0, 0.5 等)
-    axis.ticks.y = element_blank()  # 隐藏 Y 轴刻度线
+    axis.title.y = element_blank(), # Hide the y-axis title (bits)
+    axis.text.y  = element_blank(), # Hide y-axis tick labels (0, 0.5, etc.)
+    axis.ticks.y = element_blank()  # Hide y-axis tick marks
   )
 
 #--------------------------------
@@ -1429,7 +1541,117 @@ ggplot(final_df, aes(x = Base, y = Ratio, fill = Passage)) +
     plot.title = element_text(hjust = 0.5, size = 16, face = "bold")
   )
 
+# ==============================================================================
+# 1. Base R function to calculate GC content (%) for each individual sequence
+# ==============================================================================
+get_per_seq_gc <- function(seqs, shape_group, passage_label) {
+  # Use "letters", the correct argument name for Biostrings::alphabetFrequency
+  counts_mat <- letterFrequency(seqs, letters = c("A", "C", "G", "T"))
+  
+  # Calculate the GC proportion for each sequence as (G + C) / total bases
+  total_bases <- rowSums(counts_mat)
+  gc_per_seq <- (counts_mat[, "G"] + counts_mat[, "C"]) / total_bases * 100
+  
+  data.frame(
+    GC_Content = gc_per_seq,
+    Shape = shape_group,
+    Passage = passage_label
+  )
+}
 
+# ==============================================================================
+# 2. Extract GC content for individual sequences in the current passage contrast
+# ==============================================================================
+sharp_sen_gc   <- get_per_seq_gc(sen_seqs[rowData(s_highTSSs)$shape == "Sharp"], "Sharp", "P16 (Up)")
+sharp_young_gc <- get_per_seq_gc(young_seqs[rowData(y_highTSSs)$shape == "Sharp"], "Sharp", "P12 (Down)")
+
+broad_sen_gc   <- get_per_seq_gc(sen_seqs[rowData(s_highTSSs)$shape == "Broad"], "Broad", "P16 (Up)")
+broad_young_gc <- get_per_seq_gc(young_seqs[rowData(y_highTSSs)$shape == "Broad"], "Broad", "P12 (Down)")
+
+# Combine the GC values into a single data frame
+gc_stat_df <- bind_rows(sharp_sen_gc, sharp_young_gc, broad_sen_gc, broad_young_gc) %>%
+  mutate(
+    Passage = factor(Passage, levels = c("P12 (Down)", "P16 (Up)")),
+    Shape = factor(Shape, levels = c("Sharp", "Broad"))
+  )
+
+# ==============================================================================
+# 3. Calculate P values using base R wilcox.test without additional packages
+# ==============================================================================
+p_sharp <- wilcox.test(GC_Content ~ Passage, 
+                       data = filter(gc_stat_df, Shape == "Sharp"))$p.value
+
+p_broad <- wilcox.test(GC_Content ~ Passage, 
+                       data = filter(gc_stat_df, Shape == "Broad"))$p.value
+
+# Create a data frame for P-value labels and their coordinates
+p_labels_df <- data.frame(
+  Shape = factor(c("Sharp", "Broad"), levels = c("Sharp", "Broad")),
+  # Format P values (e.g., p = 0.0012 or p < 0.0001)
+  p_text = c(
+    if_else(p_sharp < 0.0001, "p < 0.0001", sprintf("p = %.4f", p_sharp)),
+    if_else(p_broad < 0.0001, "p < 0.0001", sprintf("p = %.4f", p_broad))
+  ),
+  x = 1.5,
+  y = 75 # Set the y-axis position of the label
+)
+
+# ==============================================================================
+# 4. Plot with ggplot2 (choose either boxplots or bar plots)
+# ==============================================================================
+
+# Option A: Boxplots showing the distributions
+p_gc_box <- ggplot(gc_stat_df, aes(x = Passage, y = GC_Content, fill = Passage)) +
+  geom_boxplot(width = 0.4, alpha = 0.8, color = "black", outlier.shape = NA) +
+  facet_wrap(~Shape) +
+  scale_fill_manual(values = c("P12 (Down)" = "#00AFBB", "P16 (Up)" = "#F8766D")) +
+  # Automatically add P-value annotations for the two-group comparisons
+  geom_text(data = p_labels_df, aes(x = x, y = y, label = p_text), 
+            inherit.aes = FALSE, fontface = "bold", size = 4) +
+  scale_y_continuous(limits = c(0, 85), breaks = seq(0, 80, 20)) +
+  labs(
+    title = "GC Content Comparison in Promoter Regions",
+    subtitle = "Statistical significance evaluated per TSS locus (Wilcoxon rank-sum test)",
+    x = NULL,
+    y = "GC Content (%)"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    strip.text = element_text(size = 12, face = "bold"),
+    axis.text = element_text(size = 10, color = "black"),
+    axis.title = element_text(face = "bold"),
+    legend.position = "none",
+    plot.title = element_text(face = "bold", hjust = 0.5)
+  )
+
+print(p_gc_box)
+
+# ------------------------------------------------------------------------------
+
+# Option B: Classic bar plots (mean ± SEM) with P values
+p_gc_bar <- ggplot(gc_stat_df, aes(x = Passage, y = GC_Content, fill = Passage)) +
+  stat_summary(fun = mean, geom = "bar", width = 0.5, color = "black", alpha = 0.85) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2, linewidth = 0.6) +
+  facet_wrap(~Shape) +
+  scale_fill_manual(values = c("P12 (Down)" = "#00AFBB", "P16 (Up)" = "#F8766D")) +
+  geom_text(data = p_labels_df, aes(x = x, y = y, label = p_text), 
+            inherit.aes = FALSE, fontface = "bold", size = 4) +
+  scale_y_continuous(expand = c(0, 0), limits = c(0, 85)) +
+  labs(
+    title = "Mean GC Content in promoter region",
+    x = NULL,
+    y = "Mean GC Content (%) ± SEM"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    strip.text = element_text(size = 12, face = "bold"),
+    axis.text = element_text(size = 10, color = "black"),
+    axis.title = element_text(face = "bold"),
+    legend.position = "none",
+    plot.title = element_text(face = "bold", hjust = 0.5)
+  )
+
+print(p_gc_bar)
 ## Figure 6d ##
 #----------------------------------------------------------
 library(GenomicRanges)
@@ -1983,3 +2205,149 @@ plotTracks(
 )
 
 dev.off()
+
+#-----------------------------
+# ==============================================================================
+# Fig 2B / 2D: Add statistical tests to relative nucleobase usage
+#   (Standalone script; does not modify the main script)
+# ==============================================================================
+# Prerequisite: The main script (CAGE-seq_Analysis.R) has been run up to the
+#   corresponding stage, so sen_seqs, young_seqs, s_highTSSs, and y_highTSSs
+#   (objects used by the original Fig 2B/D plots) exist in the environment.
+#
+# Usage:
+#   1st run: After the P9 vs P3 section of the main script finishes, run
+#            [SECTION 0] + [SECTION B] -> Fig 2B
+#   2nd run: After the P16 vs P12 section of the main script finishes, run
+#            [SECTION D] -> Fig 2D
+#
+# Statistical design (strictly matching the plotted content):
+#   Overall: Nucleotide counts from upregulated and downregulated sharp TSS
+#            sequences form a 2x4 contingency table for a chi-square test
+#            (P value shown in the subtitle).
+#   Per-base: Differences in each base's frequency between the two groups are
+#             tested with prop.test, adjusted across the 4 bases via BH, and
+#             annotated above the corresponding bars (ns / * / ** / ***).
+# ==============================================================================
+
+library(dplyr)
+library(ggplot2)
+library(Biostrings)
+
+# ------------------------------------------------------------------------------
+# SECTION 0: Shared helper function (run once)
+# ------------------------------------------------------------------------------
+base_usage_stats_plot <- function(sen_seqs, young_seqs, s_highTSSs, y_highTSSs,
+                                  up_label, down_label, colors, plot_title) {
+  
+  # Match original code: extract sharp promoter sequences (-40 to +10 bp)
+  # from upregulated/downregulated TSSs
+  up_seqs   <- sen_seqs[rowData(s_highTSSs)$shape == "Sharp"]
+  down_seqs <- young_seqs[rowData(y_highTSSs)$shape == "Sharp"]
+  
+  bases <- c("A", "C", "G", "T")
+  cnt_up   <- colSums(alphabetFrequency(up_seqs,   baseOnly = TRUE)[, bases])
+  cnt_down <- colSums(alphabetFrequency(down_seqs, baseOnly = TRUE)[, bases])
+  
+  # ---- Overall chi-square test (2x4 contingency table: group x base) ----
+  chi <- chisq.test(rbind(Up = cnt_up, Down = cnt_down))
+  
+  # ---- Per-base proportion tests + BH correction ----
+  per_base <- lapply(bases, function(b) {
+    pt <- prop.test(x = c(cnt_up[b], cnt_down[b]),
+                    n = c(sum(cnt_up), sum(cnt_down)))
+    data.frame(Base = b,
+               Freq_up   = as.numeric(cnt_up[b]   / sum(cnt_up)),
+               Freq_down = as.numeric(cnt_down[b] / sum(cnt_down)),
+               p_value = pt$p.value)
+  }) %>% bind_rows()
+  per_base$padj <- p.adjust(per_base$p_value, method = "BH")
+  per_base$sig <- cut(per_base$padj,
+                      breaks = c(-Inf, 0.001, 0.01, 0.05, Inf),
+                      labels = c("***", "**", "*", "ns"))
+  
+  # ---- Print summary statistics to console (for figure legends) ----
+  cat("\n==================================================\n")
+  cat(plot_title, "\n")
+  cat("Sequence counts: upregulated sharp =", length(up_seqs),
+      "; downregulated sharp =", length(down_seqs), "\n")
+  cat(sprintf("Overall chi-square test: chi-squared = %.2f, df = %d, P = %.3e\n",
+              chi$statistic, chi$parameter, chi$p.value))
+  cat("Per-base proportion tests (BH-adjusted):\n")
+  print(per_base, digits = 3)
+  cat("==================================================\n\n")
+  
+  # ---- Data structure matching the original plot: up/down ratio + baseline 1 ----
+  ratio <- (cnt_up / sum(cnt_up)) / (cnt_down / sum(cnt_down))
+  final_df <- bind_rows(
+    data.frame(Base = bases, Ratio = 1, Passage = down_label),
+    data.frame(Base = bases, Ratio = as.numeric(ratio), Passage = up_label)
+  )
+  
+  # Significance label position: above the taller of the two bars (ratio vs. baseline)
+  star_df <- data.frame(
+    Base    = bases,
+    Passage = up_label,
+    Ratio   = as.numeric(ratio),
+    sig     = per_base$sig
+  ) %>%
+    mutate(star_y = pmax(Ratio, 1) + 0.06)
+  
+  y_top <- max(1.35, max(star_df$star_y) + 0.12)
+  
+  p <- ggplot(final_df, aes(x = Base, y = Ratio, fill = Passage)) +
+    geom_bar(stat = "identity",
+             position = position_dodge(width = 0.7),
+             color = "black", width = 0.6) +
+    geom_hline(yintercept = 1, linetype = "dashed",
+               color = "darkgrey", linewidth = 0.8) +
+    geom_text(data = star_df,
+              aes(x = Base, y = star_y, label = sig),
+              inherit.aes = FALSE, size = 5, fontface = "bold") +
+    scale_fill_manual(values = colors) +
+    scale_y_continuous(expand = c(0, 0),
+                       limits = c(0, y_top),
+                       breaks = seq(0, floor(y_top * 10) / 10, 0.1)) +
+    labs(
+      title = plot_title,
+      subtitle = sprintf("Overall chi-square test: P = %.2e; per-base proportion tests with BH correction",
+                         chi$p.value),
+      x = "Nucleotide",
+      y = "Relative Usage"
+    ) +
+    theme_classic() +
+    theme(
+      axis.text = element_text(size = 12, color = "black"),
+      axis.title = element_text(size = 14, face = "bold"),
+      legend.title = element_blank(),
+      legend.position = "top",
+      plot.title = element_text(hjust = 0.5, size = 16, face = "bold"),
+      plot.subtitle = element_text(hjust = 0.5, size = 10)
+    )
+  
+  print(p)
+  invisible(list(chisq = chi, per_base = per_base, plot = p))
+}
+
+# ------------------------------------------------------------------------------
+# SECTION B: Fig 2B (P9 vs P3, pre-senescence stage)
+#   Run this block after the P9 vs P3 section of the main script completes
+# ------------------------------------------------------------------------------
+stats_fig2b <- base_usage_stats_plot(
+  sen_seqs, young_seqs, s_highTSSs, y_highTSSs,
+  up_label = "P9", down_label = "P3",
+  colors = c("P3" = "#00AFBB", "P9" = "#F8766D"),
+  plot_title = "Relative change in base frequency (P9/P3 ratio)"
+)
+
+# ------------------------------------------------------------------------------
+# SECTION D: Fig 2D (P16 vs P12, acceleration stage)
+#   Run this block after the P16 vs P12 section of the main script completes
+#   (objects such as sen_seqs have been updated by the main script)
+# ------------------------------------------------------------------------------
+stats_fig2d <- base_usage_stats_plot(
+  sen_seqs, young_seqs, s_highTSSs, y_highTSSs,
+  up_label = "P16", down_label = "P12",
+  colors = c("P12" = "#00AFBB", "P16" = "#F8766D"),
+  plot_title = "Relative change in base frequency (P16/P12 ratio)"
+)
