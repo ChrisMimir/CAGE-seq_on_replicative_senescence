@@ -2351,3 +2351,303 @@ stats_fig2d <- base_usage_stats_plot(
   colors = c("P12" = "#00AFBB", "P16" = "#F8766D"),
   plot_title = "Relative change in base frequency (P16/P12 ratio)"
 )
+
+#------------------------------
+
+#--------FIG 6D--------------------------------------------------------
+
+library(GenomicRanges)
+library(Gviz)
+library(rtracklayer)
+
+# ============================================================
+# 0. Basic settings
+# ============================================================
+plot_region <- GRanges(
+  seqnames = "chr12",
+  ranges = IRanges(start = 53380000, end = 53380950),
+  strand = "*"
+)
+
+# ============================================================
+# 1. CAGE CTSS
+# ============================================================
+CTSSs_sub <- subsetByOverlaps(CTSSs, plot_region)
+
+groups <- c("p03", "p09", "p12", "p16")
+CTSSs_sub <- CTSSs_sub[, CTSSs_sub$Class %in% groups]
+
+tracks_list <- list()
+cage_max <- 0
+
+for (grp in groups) {
+  ctss_grp <- CTSSs_sub[, CTSSs_sub$Class == grp]
+  ctss_grp <- calcPooled(ctss_grp)
+  tmp_max <- max(assay(ctss_grp, "TPM"), na.rm = TRUE)
+  if (is.finite(tmp_max)) cage_max <- max(cage_max, tmp_max)
+}
+
+if (!is.finite(cage_max) || cage_max <= 0) cage_max <- 1
+cage_ylim <- c(-cage_max * 1.05, cage_max * 1.05)
+
+for (grp in groups) {
+  ctss_grp <- CTSSs_sub[, CTSSs_sub$Class == grp]
+  ctss_grp <- calcPooled(ctss_grp)
+  dt <- trackCTSS(ctss_grp, name = grp)
+  displayPars(dt) <- list(
+    ylim = cage_ylim,
+    rotation.title = 0,
+    just.title = "right",
+    background.title = "transparent",
+    col.border.title = "transparent",
+    col.title = "black",
+    cex.title = 1.0,
+    cex.axis = 0.8,
+    lwd = 1.5,
+    col = c("#00BFC4", "#F8766D"),
+    fontfamily = "Arial",
+    fontfamily.title = "Arial"
+  )
+  tracks_list[[grp]] <- dt
+}
+
+# ============================================================
+# 2. Genome axis
+# ============================================================
+axis_track <- GenomeAxisTrack(fontsize = 12)
+
+displayPars(axis_track) <- list(
+  labelPos = "alternating",
+  cex.axis = 0.8,
+  fontfamily = "Arial",
+  fontcolor = "black",
+  col.axis = "black",
+  distFromAxis = 1
+)
+
+# ============================================================
+# 3. GENCODE transcript annotation
+# ============================================================
+displayPars(tx_track) <- list(
+  col = "#4D4D4D",
+  fill = "#D9D9D9",
+  col.line = "#4D4D4D",
+  shape = "arrow",
+  lwd = 1,
+  rotation.title = 0,
+  just.title = "right",
+  background.title = "transparent",
+  col.border.title = "transparent",
+  col.title = "black",
+  cex.title = 1.0,
+  fontfamily.title = "Arial",
+  fontfamily.group = "Arial",
+  fontsize.group = 12
+)
+
+# ============================================================
+# 4. Import Ribo-seq BigWig
+# ============================================================
+ribo_plus_file <- "C:/Users/Jiaqi/Documents/Code/R/aging/TransCODE_GENCODE_v45_RiboSeqORFs_Human_BodyMap_all_forward.bigWig"
+
+ribo_plus_bw <- BigWigFile(ribo_plus_file)
+
+# ============================================================
+# 5. Check Ribo-seq BigWig
+# ============================================================
+cat("\n============================================\n")
+cat("Checking Ribo-seq BigWig chromosome information\n")
+cat("============================================\n")
+
+plus_seqinfo <- seqinfo(ribo_plus_bw)
+print(plus_seqinfo)
+
+if (!"chr12" %in% seqnames(plus_seqinfo)) {
+  stop(
+    paste0(
+      "\nERROR: 'chr12' was not found in the Ribo-seq BigWig.\n",
+      "Available chromosome names include:\n",
+      paste(head(seqnames(plus_seqinfo), 20), collapse = ", "),
+      "\n"
+    )
+  )
+}
+
+# ============================================================
+# 6. Extract Ribo-seq forward signal
+# ============================================================
+ribo_plus_gr <- import(
+  ribo_plus_bw,
+  which = plot_region,
+  as = "GRanges"
+)
+
+# ============================================================
+# 7. Check Ribo-seq signal
+# ============================================================
+cat("\n============================================\n")
+cat("Ribo-seq signal summary\n")
+cat("============================================\n")
+
+cat(
+  "Forward strand intervals:",
+  length(ribo_plus_gr),
+  "\n"
+)
+
+if (length(ribo_plus_gr) > 0) {
+  cat(
+    "Forward maximum signal:",
+    max(mcols(ribo_plus_gr)[[1]], na.rm = TRUE),
+    "\n"
+  )
+} else {
+  cat("No forward-strand Ribo-seq signal detected.\n")
+}
+
+# ============================================================
+# 8. Identify score column
+# ============================================================
+get_bw_score <- function(gr) {
+  if (length(gr) == 0) return(numeric(0))
+  
+  score_candidates <- c(
+    "score",
+    "Score",
+    "signal",
+    "Signal",
+    "value",
+    "Value"
+  )
+  
+  available <- score_candidates[
+    score_candidates %in% colnames(mcols(gr))
+  ]
+  
+  if (length(available) == 0) {
+    stop(
+      paste0(
+        "Could not identify the signal column in the BigWig.\n",
+        "Available columns are: ",
+        paste(colnames(mcols(gr)), collapse = ", ")
+      )
+    )
+  }
+  
+  mcols(gr)[[available[1]]]
+}
+
+ribo_plus_score <- get_bw_score(ribo_plus_gr)
+
+# ============================================================
+# 9. Increase Ribo-seq signal for visualization
+# ============================================================
+ribo_scale <- 5
+
+ribo_plus_score_plot <- ribo_plus_score * ribo_scale
+
+ribo_max <- max(
+  ribo_plus_score_plot,
+  na.rm = TRUE
+)
+
+if (!is.finite(ribo_max) || ribo_max <= 0) {
+  ribo_max <- 1
+}
+
+ribo_ylim <- c(
+  0,
+  ribo_max * 1.05
+)
+
+# ============================================================
+# 10. Create Ribo-seq track
+# ============================================================
+ribo_plus_track <- DataTrack(
+  range = ribo_plus_gr,
+  data = ribo_plus_score_plot,
+  genome = "hg38",
+  chromosome = "chr12",
+  name = "Ribo-seq",
+  type = "histogram",
+  ylim = ribo_ylim,
+  from = start(plot_region),
+  to = end(plot_region)
+)
+
+displayPars(ribo_plus_track) <- list(
+  rotation.title = 0,
+  just.title = "right",
+  background.title = "transparent",
+  col.border.title = "transparent",
+  col.title = "black",
+  cex.title = 1.0,
+  fill = "#4D4D4D",
+  col = "#4D4D4D",
+  lwd = 0,
+  cex.axis = 0.8,
+  fontfamily = "Arial",
+  fontfamily.title = "Arial"
+)
+
+# ============================================================
+# 11. Arrange tracks
+# ============================================================
+ordered_tracks <- tracks_list[groups]
+
+# ============================================================
+# 12. Final plot
+# ============================================================
+plotTracks(
+  c(
+    list(axis_track),
+    ordered_tracks,
+    list(ribo_plus_track),
+    list(tx_track)
+  ),
+  from = start(plot_region),
+  to = end(plot_region),
+  chromosome = "chr12",
+  title.width = 0.6,
+  margin = 10,
+  innerMargin = 4,
+  fontsize = 16,
+  sizes = c(
+    1.0,
+    rep(1, length(ordered_tracks)),
+    1.2,
+    1.2
+  )
+)
+
+
+cairo_pdf(
+  "SP1_CAGE_Ribo.pdf",
+  width = 12,
+  height = 8,
+  family = "Arial"
+)
+
+plotTracks(
+  c(
+    list(axis_track),
+    ordered_tracks,
+    list(ribo_plus_track),
+    list(tx_track)
+  ),
+  from = start(plot_region),
+  to = end(plot_region),
+  chromosome = "chr12",
+  title.width = 0.6,
+  margin = 10,
+  innerMargin = 4,
+  fontsize = 16,
+  sizes = c(
+    1.0,
+    rep(1, length(ordered_tracks)),
+    1.2,
+    1.2
+  )
+)
+
+dev.off()
