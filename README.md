@@ -16,6 +16,8 @@ To reproduce Figure 4F, it is recommended to run GTExV10_aging.R in a separate e
 To reproduce Figure 4A, 4B, please run CAGE_to_ANANSE.R in a separate environment, and then execute run_ananse.sh in the terminal. For details, please refer to the ANANSE user manual:
 https://anansepy.readthedocs.io/en/master/
 
+To reproduce Figure S6D, S6E, please run SP1_MassSpectrometry.R.
+
 
 
 
