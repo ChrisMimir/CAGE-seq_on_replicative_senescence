@@ -2,7 +2,7 @@ if (!require("BiocManager", quietly = TRUE))
   install.packages("BiocManager")
 BiocManager::install(version = "3.18")
 
-# Remove all objects from the environment
+#删除所有包
 # remove.packages(row.names(installed.packages()))
 
 # install required packages
@@ -1185,65 +1185,203 @@ plot_data %>%
 
 # ------
 
-up_sharp_seqs_fix   <- sen_seqs[rowData(s_highTSSs)$shape == "Sharp"]     
-down_sharp_seqs_fix <- young_seqs[rowData(y_highTSSs)$shape == "Sharp"]   
+# =============================================================================
+# Figure 2B: per-TSS nucleotide-frequency analysis (P9 versus P3)
+# Individual TSSs, rather than pooled nucleotides, are the statistical units.
+# The plot is displayed directly in RStudio; no files are written.
+# =============================================================================
+base_usage_per_tss_plot <- function(sen_seqs, young_seqs,
+                                    s_highTSSs, y_highTSSs,
+                                    contrast_label) {
 
-get_freq <- function(x) {
-  counts <- alphabetFrequency(x, baseOnly = TRUE)
-  total <- colSums(counts[, c("A", "C", "G", "T")])
-  total / sum(total)
-}
+  bases <- c("A", "C", "G", "T")
+  down_label <- "Downregulated TSSs (reference)"
+  up_label <- "Upregulated TSSs"
 
-freq_p09 <- get_freq(up_sharp_seqs_fix) 
-freq_p03 <- get_freq(down_sharp_seqs_fix)
+  up_seqs <- sen_seqs[
+    SummarizedExperiment::rowData(s_highTSSs)$shape == "Sharp"
+  ]
+  down_seqs <- young_seqs[
+    SummarizedExperiment::rowData(y_highTSSs)$shape == "Sharp"
+  ]
 
-plot_data_sharp <- data.frame(
-  Base = c("A", "C", "G", "T"),
-  Ratio = as.numeric(freq_p09 / freq_p03),
-  Passage = "P9"
-)
+  if (length(up_seqs) == 0L || length(down_seqs) == 0L) {
+    stop("Both upregulated and downregulated sharp-TSS sequences are required.")
+  }
 
-baseline_data <- data.frame(
-  Base = c("A", "C", "G", "T"),
-  Ratio = 1,
-  Passage = "P3"
-)
+  # Calculate A/C/G/T frequencies separately for every TSS.
+  per_tss_frequency <- function(seqs) {
+    counts <- Biostrings::alphabetFrequency(
+      seqs,
+      baseOnly = TRUE
+    )[, bases, drop = FALSE]
 
-final_df <- bind_rows(baseline_data, plot_data_sharp)
+    totals <- rowSums(counts)
+    if (any(!is.finite(totals) | totals <= 0)) {
+      stop("Some sequences contain no A/C/G/T bases.")
+    }
 
-ggplot(final_df, aes(x = Base, y = Ratio, fill = Passage)) +
-  geom_bar(stat = "identity", 
-           position = position_dodge(width = 0.7), 
-           color = "black", 
-           width = 0.6) +
-  geom_hline(yintercept = 1, linetype = "dashed", color = "darkgrey", size = 0.8) +
-  scale_fill_manual(values = c("P3" = "#00AFBB", 
-                               "P9" = "#F8766D")) +
-  scale_y_continuous(expand = c(0, 0), 
-                     limits = c(0, 1.3), 
-                     breaks = seq(0, 1.3, 0.1)) +
-  labs(
-    title = "Relative change in base frequency (P9/P3 ratio)",
-    x = "Nucleotide",
-    y = "Relative Usage"
-  ) +
-  theme_classic() + 
-  theme(
-    axis.text = element_text(size = 12, color = "black"),
-    axis.title = element_text(size = 14, face = "bold"),
-    legend.title = element_blank(),
-    legend.position = "top",
-    plot.title = element_text(hjust = 0.5, size = 16, face = "bold")
+    counts / totals
+  }
+
+  up_freq <- per_tss_frequency(up_seqs)
+  down_freq <- per_tss_frequency(down_seqs)
+
+  mean_up <- colMeans(up_freq, na.rm = TRUE)
+  mean_down <- colMeans(down_freq, na.rm = TRUE)
+  ratio <- mean_up / mean_down
+
+  # Each TSS, rather than each pooled nucleotide, is one statistical unit.
+  stats <- do.call(
+    rbind,
+    lapply(bases, function(b) {
+      test <- stats::wilcox.test(
+        x = up_freq[, b],
+        y = down_freq[, b],
+        alternative = "two.sided",
+        exact = FALSE
+      )
+      data.frame(
+        Base = b,
+        Mean_up = mean_up[b],
+        Mean_down = mean_down[b],
+        Ratio_up_down = ratio[b],
+        P_value = test$p.value
+      )
+    })
   )
 
+  stats$Adjusted_P <- stats::p.adjust(stats$P_value, method = "BH")
+  stats$Significance <- dplyr::case_when(
+    stats$Adjusted_P < 0.001 ~ "***",
+    stats$Adjusted_P < 0.01 ~ "**",
+    stats$Adjusted_P < 0.05 ~ "*",
+    TRUE ~ "ns"
+  )
+
+  plot_df <- dplyr::bind_rows(
+    data.frame(
+      Base = bases,
+      Ratio = 1,
+      Direction = down_label
+    ),
+    data.frame(
+      Base = bases,
+      Ratio = as.numeric(ratio),
+      Direction = up_label
+    )
+  ) %>%
+    dplyr::mutate(
+      Base = factor(Base, levels = bases),
+      Direction = factor(Direction, levels = c(down_label, up_label))
+    )
+
+  # Place each annotation above the higher of the two bars for that nucleotide.
+  star_df <- data.frame(
+    Base = factor(bases, levels = bases),
+    Direction = factor(
+      ifelse(ratio >= 1, up_label, down_label),
+      levels = c(down_label, up_label)
+    ),
+    Ratio = pmax(1, as.numeric(ratio)),
+    Significance = stats$Significance
+  )
+
+  y_top <- max(1.35, max(plot_df$Ratio, na.rm = TRUE) + 0.18)
+
+  p <- ggplot(plot_df, aes(x = Base, y = Ratio, fill = Direction)) +
+    geom_col(
+      position = position_dodge(width = 0.7),
+      color = "black",
+      width = 0.6
+    ) +
+    geom_hline(
+      yintercept = 1,
+      linetype = "dashed",
+      color = "darkgrey",
+      linewidth = 0.8
+    ) +
+    geom_text(
+      data = star_df,
+      aes(
+        x = Base,
+        y = Ratio + 0.06,
+        label = Significance,
+        group = Direction
+      ),
+      inherit.aes = FALSE,
+      position = position_dodge(width = 0.7),
+      size = 5,
+      fontface = "bold"
+    ) +
+    scale_fill_manual(
+      values = c(
+        "Downregulated TSSs (reference)" = "#00AFBB",
+        "Upregulated TSSs" = "#F8766D"
+      )
+    ) +
+    scale_y_continuous(
+      expand = c(0, 0),
+      limits = c(0, y_top),
+      breaks = seq(0, floor(y_top * 10) / 10, 0.1)
+    ) +
+    labs(
+      title = paste0(
+        "Relative nucleotide frequency in sharp TSSs (",
+        contrast_label,
+        ")"
+      ),
+      subtitle = "Two-sided Wilcoxon tests on per-TSS frequencies; BH adjustment across four nucleotides",
+      x = "Nucleotide",
+      y = "Ratio of mean per-TSS frequency\n(upregulated / downregulated)",
+      fill = NULL
+    ) +
+    theme_classic() +
+    theme(
+      axis.text = element_text(size = 12, color = "black"),
+      axis.title = element_text(size = 12, face = "bold"),
+      legend.position = "top",
+      plot.title = element_text(hjust = 0.5, size = 14, face = "bold"),
+      plot.subtitle = element_text(hjust = 0.5, size = 9)
+    )
+
+  cat("\n============================================================\n")
+  cat(contrast_label, "\n")
+  cat("Statistical unit: individual TSS\n")
+  cat("Upregulated sharp TSSs:", nrow(up_freq), "\n")
+  cat("Downregulated sharp TSSs:", nrow(down_freq), "\n")
+  cat("Bars use ratios of mean per-TSS nucleotide frequencies.\n")
+  print(stats, digits = 4)
+  cat("============================================================\n\n")
+
+  print(p)
+
+  invisible(
+    list(
+      plot = p,
+      statistics = stats,
+      upregulated_per_tss_frequencies = up_freq,
+      downregulated_per_tss_frequencies = down_freq
+    )
+  )
+}
+
+stats_fig2b_per_tss <- base_usage_per_tss_plot(
+  sen_seqs = sen_seqs,
+  young_seqs = young_seqs,
+  s_highTSSs = s_highTSSs,
+  y_highTSSs = y_highTSSs,
+  contrast_label = "P9 versus P3"
+)
+
 # ==============================================================================
-# 1. Base R function to calculate GC content (%) for each individual sequence
+# 1. 原生 R 函数：按“单条序列”维度计算 GC 含量 (%)
 # ==============================================================================
 get_per_seq_gc <- function(seqs, shape_group, passage_label) {
-  # Use "letters", the correct argument name for Biostrings::alphabetFrequency
+  # 修正：将 chars 改为 Biostrings 正确的参数名 letters
   counts_mat <- letterFrequency(seqs, letters = c("A", "C", "G", "T"))
   
-  # Calculate the GC proportion for each sequence as (G + C) / total bases
+  # 计算每条序列各自的 GC 比例 (G + C) / Total
   total_bases <- rowSums(counts_mat)
   gc_per_seq <- (counts_mat[, "G"] + counts_mat[, "C"]) / total_bases * 100
   
@@ -1255,7 +1393,7 @@ get_per_seq_gc <- function(seqs, shape_group, passage_label) {
 }
 
 # ==============================================================================
-# 2. Extract GC content for individual sequences in the current passage contrast
+# 2. 提取不同阶段单条序列的 GC 含量 (以 P9 vs P3 为例，P16 vs P12 同理)
 # ==============================================================================
 sharp_sen_gc   <- get_per_seq_gc(sen_seqs[rowData(s_highTSSs)$shape == "Sharp"], "Sharp", "P9 (Up)")
 sharp_young_gc <- get_per_seq_gc(young_seqs[rowData(y_highTSSs)$shape == "Sharp"], "Sharp", "P3 (Down)")
@@ -1263,7 +1401,7 @@ sharp_young_gc <- get_per_seq_gc(young_seqs[rowData(y_highTSSs)$shape == "Sharp"
 broad_sen_gc   <- get_per_seq_gc(sen_seqs[rowData(s_highTSSs)$shape == "Broad"], "Broad", "P9 (Up)")
 broad_young_gc <- get_per_seq_gc(young_seqs[rowData(y_highTSSs)$shape == "Broad"], "Broad", "P3 (Down)")
 
-# Combine the GC values into a single data frame
+# 汇总数据大表
 gc_stat_df <- bind_rows(sharp_sen_gc, sharp_young_gc, broad_sen_gc, broad_young_gc) %>%
   mutate(
     Passage = factor(Passage, levels = c("P3 (Down)", "P9 (Up)")),
@@ -1271,7 +1409,7 @@ gc_stat_df <- bind_rows(sharp_sen_gc, sharp_young_gc, broad_sen_gc, broad_young_
   )
 
 # ==============================================================================
-# 3. Calculate P values using base R wilcox.test without additional packages
+# 3. 不依赖外部包，用原生 wilcox.test 计算各组 p 值
 # ==============================================================================
 p_sharp <- wilcox.test(GC_Content ~ Passage, 
                        data = filter(gc_stat_df, Shape == "Sharp"))$p.value
@@ -1279,28 +1417,28 @@ p_sharp <- wilcox.test(GC_Content ~ Passage,
 p_broad <- wilcox.test(GC_Content ~ Passage, 
                        data = filter(gc_stat_df, Shape == "Broad"))$p.value
 
-# Create a data frame for P-value labels and their coordinates
+# 构建标注文本与坐标位置数据框
 p_labels_df <- data.frame(
   Shape = factor(c("Sharp", "Broad"), levels = c("Sharp", "Broad")),
-  # Format P values (e.g., p = 0.0012 or p < 0.0001)
+  # 格式化 p 值输出 (例如 p = 0.0012 或 p < 0.0001)
   p_text = c(
     if_else(p_sharp < 0.0001, "p < 0.0001", sprintf("p = %.4f", p_sharp)),
     if_else(p_broad < 0.0001, "p < 0.0001", sprintf("p = %.4f", p_broad))
   ),
   x = 1.5,
-  y = 75 # Set the y-axis position of the label
+  y = 75 # 标注的 Y 轴高度位置
 )
 
 # ==============================================================================
-# 4. Plot with ggplot2 (choose either boxplots or bar plots)
+# 4. 纯 ggplot2 绘图 (箱线图/柱状图二选一)
 # ==============================================================================
 
-# Option A: Boxplots showing the distributions
+# 【方案 A：箱线图展示分布】
 p_gc_box <- ggplot(gc_stat_df, aes(x = Passage, y = GC_Content, fill = Passage)) +
   geom_boxplot(width = 0.4, alpha = 0.8, color = "black", outlier.shape = NA) +
   facet_wrap(~Shape) +
   scale_fill_manual(values = c("P3 (Down)" = "#00AFBB", "P9 (Up)" = "#F8766D")) +
-  # Automatically add P-value annotations for the two-group comparisons
+  # 自动叠加两组的 p 值标注
   geom_text(data = p_labels_df, aes(x = x, y = y, label = p_text), 
             inherit.aes = FALSE, fontface = "bold", size = 4) +
   scale_y_continuous(limits = c(0, 85), breaks = seq(0, 80, 20)) +
@@ -1323,7 +1461,7 @@ print(p_gc_box)
 
 # ------------------------------------------------------------------------------
 
-# Option B: Classic bar plots (mean ± SEM) with P values
+# 【方案 B：如果您倾向于经典的“柱状图 (Mean ± SEM) + p 值”】
 p_gc_bar <- ggplot(gc_stat_df, aes(x = Passage, y = GC_Content, fill = Passage)) +
   stat_summary(fun = mean, geom = "bar", width = 0.5, color = "black", alpha = 0.85) +
   stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2, linewidth = 0.6) +
@@ -1453,9 +1591,9 @@ young_seqs %>%
     axis.title.x = element_blank(),
     axis.text.x  = element_blank(),
     axis.ticks.x = element_blank(),
-    axis.title.y = element_blank(), # Hide the y-axis title (bits)
-    axis.text.y  = element_blank(), # Hide y-axis tick labels (0, 0.5, etc.)
-    axis.ticks.y = element_blank()  # Hide y-axis tick marks
+    axis.title.y = element_blank(), # 隐藏 Y 轴标题 (bits)
+    axis.text.y  = element_blank(), # 隐藏 Y 轴刻度数字 (0, 0.5 等)
+    axis.ticks.y = element_blank()  # 隐藏 Y 轴刻度线
   )
 
 #--------------------------------
@@ -1490,65 +1628,26 @@ plot_data %>%
   summarise(GC_Content = sum(Frequency[Base %in% c("G", "C")]))
 
 
-up_sharp_seqs_fix   <- sen_seqs[rowData(s_highTSSs)$shape == "Sharp"]     
-down_sharp_seqs_fix <- young_seqs[rowData(y_highTSSs)$shape == "Sharp"]   
-
-get_freq <- function(x) {
-  counts <- alphabetFrequency(x, baseOnly = TRUE)
-  total <- colSums(counts[, c("A", "C", "G", "T")])
-  total / sum(total)
-}
-
-freq_p16 <- get_freq(up_sharp_seqs_fix) 
-freq_p12 <- get_freq(down_sharp_seqs_fix)
-
-plot_data_sharp <- data.frame(
-  Base = c("A", "C", "G", "T"),
-  Ratio = as.numeric(freq_p16 / freq_p12),
-  Passage = "P16"
+# =============================================================================
+# Figure 2D: per-TSS nucleotide-frequency analysis (P16 versus P12)
+# Uses the same definition and statistical procedure as Figure 2B above.
+# =============================================================================
+stats_fig2d_per_tss <- base_usage_per_tss_plot(
+  sen_seqs = sen_seqs,
+  young_seqs = young_seqs,
+  s_highTSSs = s_highTSSs,
+  y_highTSSs = y_highTSSs,
+  contrast_label = "P16 versus P12"
 )
-
-baseline_data <- data.frame(
-  Base = c("A", "C", "G", "T"),
-  Ratio = 1,
-  Passage = "P12"
-)
-
-final_df <- bind_rows(baseline_data, plot_data_sharp)
-
-ggplot(final_df, aes(x = Base, y = Ratio, fill = Passage)) +
-  geom_bar(stat = "identity", 
-           position = position_dodge(width = 0.7), 
-           color = "black", 
-           width = 0.6) +
-  geom_hline(yintercept = 1, linetype = "dashed", color = "darkgrey", size = 0.8) +
-  scale_fill_manual(values = c("P12" = "#00AFBB", 
-                               "P16" = "#F8766D")) +
-  scale_y_continuous(expand = c(0, 0), 
-                     limits = c(0, 1.3), 
-                     breaks = seq(0, 1.3, 0.1)) +
-  labs(
-    title = "Relative change in base frequency (P16/P12 ratio)",
-    x = "Nucleotide",
-    y = "Relative Usage"
-  ) +
-  theme_classic() + 
-  theme(
-    axis.text = element_text(size = 12, color = "black"),
-    axis.title = element_text(size = 14, face = "bold"),
-    legend.title = element_blank(),
-    legend.position = "top",
-    plot.title = element_text(hjust = 0.5, size = 16, face = "bold")
-  )
 
 # ==============================================================================
-# 1. Base R function to calculate GC content (%) for each individual sequence
+# 1. 原生 R 函数：按“单条序列”维度计算 GC 含量 (%)
 # ==============================================================================
 get_per_seq_gc <- function(seqs, shape_group, passage_label) {
-  # Use "letters", the correct argument name for Biostrings::alphabetFrequency
+  # 修正：将 chars 改为 Biostrings 正确的参数名 letters
   counts_mat <- letterFrequency(seqs, letters = c("A", "C", "G", "T"))
   
-  # Calculate the GC proportion for each sequence as (G + C) / total bases
+  # 计算每条序列各自的 GC 比例 (G + C) / Total
   total_bases <- rowSums(counts_mat)
   gc_per_seq <- (counts_mat[, "G"] + counts_mat[, "C"]) / total_bases * 100
   
@@ -1560,7 +1659,7 @@ get_per_seq_gc <- function(seqs, shape_group, passage_label) {
 }
 
 # ==============================================================================
-# 2. Extract GC content for individual sequences in the current passage contrast
+# 2. 提取不同阶段单条序列的 GC 含量 (以 P9 vs P3 为例，P16 vs P12 同理)
 # ==============================================================================
 sharp_sen_gc   <- get_per_seq_gc(sen_seqs[rowData(s_highTSSs)$shape == "Sharp"], "Sharp", "P16 (Up)")
 sharp_young_gc <- get_per_seq_gc(young_seqs[rowData(y_highTSSs)$shape == "Sharp"], "Sharp", "P12 (Down)")
@@ -1568,7 +1667,7 @@ sharp_young_gc <- get_per_seq_gc(young_seqs[rowData(y_highTSSs)$shape == "Sharp"
 broad_sen_gc   <- get_per_seq_gc(sen_seqs[rowData(s_highTSSs)$shape == "Broad"], "Broad", "P16 (Up)")
 broad_young_gc <- get_per_seq_gc(young_seqs[rowData(y_highTSSs)$shape == "Broad"], "Broad", "P12 (Down)")
 
-# Combine the GC values into a single data frame
+# 汇总数据大表
 gc_stat_df <- bind_rows(sharp_sen_gc, sharp_young_gc, broad_sen_gc, broad_young_gc) %>%
   mutate(
     Passage = factor(Passage, levels = c("P12 (Down)", "P16 (Up)")),
@@ -1576,7 +1675,7 @@ gc_stat_df <- bind_rows(sharp_sen_gc, sharp_young_gc, broad_sen_gc, broad_young_
   )
 
 # ==============================================================================
-# 3. Calculate P values using base R wilcox.test without additional packages
+# 3. 不依赖外部包，用原生 wilcox.test 计算各组 p 值
 # ==============================================================================
 p_sharp <- wilcox.test(GC_Content ~ Passage, 
                        data = filter(gc_stat_df, Shape == "Sharp"))$p.value
@@ -1584,28 +1683,28 @@ p_sharp <- wilcox.test(GC_Content ~ Passage,
 p_broad <- wilcox.test(GC_Content ~ Passage, 
                        data = filter(gc_stat_df, Shape == "Broad"))$p.value
 
-# Create a data frame for P-value labels and their coordinates
+# 构建标注文本与坐标位置数据框
 p_labels_df <- data.frame(
   Shape = factor(c("Sharp", "Broad"), levels = c("Sharp", "Broad")),
-  # Format P values (e.g., p = 0.0012 or p < 0.0001)
+  # 格式化 p 值输出 (例如 p = 0.0012 或 p < 0.0001)
   p_text = c(
     if_else(p_sharp < 0.0001, "p < 0.0001", sprintf("p = %.4f", p_sharp)),
     if_else(p_broad < 0.0001, "p < 0.0001", sprintf("p = %.4f", p_broad))
   ),
   x = 1.5,
-  y = 75 # Set the y-axis position of the label
+  y = 75 # 标注的 Y 轴高度位置
 )
 
 # ==============================================================================
-# 4. Plot with ggplot2 (choose either boxplots or bar plots)
+# 4. 纯 ggplot2 绘图 (箱线图/柱状图二选一)
 # ==============================================================================
 
-# Option A: Boxplots showing the distributions
+# 【方案 A：箱线图展示分布】
 p_gc_box <- ggplot(gc_stat_df, aes(x = Passage, y = GC_Content, fill = Passage)) +
   geom_boxplot(width = 0.4, alpha = 0.8, color = "black", outlier.shape = NA) +
   facet_wrap(~Shape) +
   scale_fill_manual(values = c("P12 (Down)" = "#00AFBB", "P16 (Up)" = "#F8766D")) +
-  # Automatically add P-value annotations for the two-group comparisons
+  # 自动叠加两组的 p 值标注
   geom_text(data = p_labels_df, aes(x = x, y = y, label = p_text), 
             inherit.aes = FALSE, fontface = "bold", size = 4) +
   scale_y_continuous(limits = c(0, 85), breaks = seq(0, 80, 20)) +
@@ -1628,7 +1727,7 @@ print(p_gc_box)
 
 # ------------------------------------------------------------------------------
 
-# Option B: Classic bar plots (mean ± SEM) with P values
+# 【方案 B：如果您倾向于经典的“柱状图 (Mean ± SEM) + p 值”】
 p_gc_bar <- ggplot(gc_stat_df, aes(x = Passage, y = GC_Content, fill = Passage)) +
   stat_summary(fun = mean, geom = "bar", width = 0.5, color = "black", alpha = 0.85) +
   stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2, linewidth = 0.6) +
@@ -1909,452 +2008,6 @@ writeXStringSet(y_broad_seqs, filepath =  "p12_young_broad_TSS_sequences.fasta")
 #----------------------------------------------------------------
 #Generating source data for Figure 6d
 #----------------------------------------------------------------
-
-library(GenomicRanges)
-library(Gviz)
-library(rtracklayer)
-
-# ============================================================
-# 0. Basic settings
-# ============================================================
-plot_region <- GRanges(
-  seqnames = "chr12",
-  ranges = IRanges(start = 53380000, end = 53380950),
-  strand = "*"
-)
-
-# ============================================================
-# 1. CAGE CTSS
-# ============================================================
-CTSSs_sub <- subsetByOverlaps(CTSSs, plot_region)
-
-groups <- c("p03", "p09", "p12", "p16")
-CTSSs_sub <- CTSSs_sub[, CTSSs_sub$Class %in% groups]
-
-tracks_list <- list()
-cage_max <- 0
-
-for (grp in groups) {
-  ctss_grp <- CTSSs_sub[, CTSSs_sub$Class == grp]
-  ctss_grp <- calcPooled(ctss_grp)
-  tmp_max <- max(assay(ctss_grp, "TPM"), na.rm = TRUE)
-  if (is.finite(tmp_max)) cage_max <- max(cage_max, tmp_max)
-}
-
-if (!is.finite(cage_max) || cage_max <= 0) cage_max <- 1
-cage_ylim <- c(-cage_max * 1.05, cage_max * 1.05)
-
-for (grp in groups) {
-  ctss_grp <- CTSSs_sub[, CTSSs_sub$Class == grp]
-  ctss_grp <- calcPooled(ctss_grp)
-  dt <- trackCTSS(ctss_grp, name = grp)
-  displayPars(dt) <- list(
-    ylim = cage_ylim,
-    rotation.title = 0,
-    just.title = "right",
-    background.title = "transparent",
-    col.border.title = "transparent",
-    col.title = "black",
-    cex.title = 1.0,
-    cex.axis = 0.8,
-    lwd = 1.5,
-    col = c("#00BFC4", "#F8766D"),
-    fontfamily = "Arial",
-    fontfamily.title = "Arial"
-  )
-  tracks_list[[grp]] <- dt
-}
-
-# ============================================================
-# 2. Genome axis
-# ============================================================
-axis_track <- GenomeAxisTrack(fontsize = 12)
-
-displayPars(axis_track) <- list(
-  labelPos = "alternating",
-  cex.axis = 0.8,
-  fontfamily = "Arial",
-  fontcolor = "black",
-  col.axis = "black",
-  distFromAxis = 1
-)
-
-# ============================================================
-# 3. GENCODE transcript annotation
-# ============================================================
-displayPars(tx_track) <- list(
-  col = "#4D4D4D",
-  fill = "#D9D9D9",
-  col.line = "#4D4D4D",
-  shape = "arrow",
-  lwd = 1,
-  rotation.title = 0,
-  just.title = "right",
-  background.title = "transparent",
-  col.border.title = "transparent",
-  col.title = "black",
-  cex.title = 1.0,
-  fontfamily.title = "Arial",
-  fontfamily.group = "Arial",
-  fontsize.group = 12
-)
-
-# ============================================================
-# 4. Import Ribo-seq BigWig
-# ============================================================
-ribo_plus_file <- "C:/Users/Jiaqi/Documents/Code/R/aging/TransCODE_GENCODE_v45_RiboSeqORFs_Human_BodyMap_all_forward.bigWig"
-
-ribo_plus_bw <- BigWigFile(ribo_plus_file)
-
-# ============================================================
-# 5. Check Ribo-seq BigWig
-# ============================================================
-cat("\n============================================\n")
-cat("Checking Ribo-seq BigWig chromosome information\n")
-cat("============================================\n")
-
-plus_seqinfo <- seqinfo(ribo_plus_bw)
-print(plus_seqinfo)
-
-if (!"chr12" %in% seqnames(plus_seqinfo)) {
-  stop(
-    paste0(
-      "\nERROR: 'chr12' was not found in the Ribo-seq BigWig.\n",
-      "Available chromosome names include:\n",
-      paste(head(seqnames(plus_seqinfo), 20), collapse = ", "),
-      "\n"
-    )
-  )
-}
-
-# ============================================================
-# 6. Extract Ribo-seq forward signal
-# ============================================================
-ribo_plus_gr <- import(
-  ribo_plus_bw,
-  which = plot_region,
-  as = "GRanges"
-)
-
-# ============================================================
-# 7. Check Ribo-seq signal
-# ============================================================
-cat("\n============================================\n")
-cat("Ribo-seq signal summary\n")
-cat("============================================\n")
-
-cat(
-  "Forward strand intervals:",
-  length(ribo_plus_gr),
-  "\n"
-)
-
-if (length(ribo_plus_gr) > 0) {
-  cat(
-    "Forward maximum signal:",
-    max(mcols(ribo_plus_gr)[[1]], na.rm = TRUE),
-    "\n"
-  )
-} else {
-  cat("No forward-strand Ribo-seq signal detected.\n")
-}
-
-# ============================================================
-# 8. Identify score column
-# ============================================================
-get_bw_score <- function(gr) {
-  if (length(gr) == 0) return(numeric(0))
-  
-  score_candidates <- c(
-    "score",
-    "Score",
-    "signal",
-    "Signal",
-    "value",
-    "Value"
-  )
-  
-  available <- score_candidates[
-    score_candidates %in% colnames(mcols(gr))
-  ]
-  
-  if (length(available) == 0) {
-    stop(
-      paste0(
-        "Could not identify the signal column in the BigWig.\n",
-        "Available columns are: ",
-        paste(colnames(mcols(gr)), collapse = ", ")
-      )
-    )
-  }
-  
-  mcols(gr)[[available[1]]]
-}
-
-ribo_plus_score <- get_bw_score(ribo_plus_gr)
-
-# ============================================================
-# 9. Increase Ribo-seq signal for visualization
-# ============================================================
-ribo_scale <- 5
-
-ribo_plus_score_plot <- ribo_plus_score * ribo_scale
-
-ribo_max <- max(
-  ribo_plus_score_plot,
-  na.rm = TRUE
-)
-
-if (!is.finite(ribo_max) || ribo_max <= 0) {
-  ribo_max <- 1
-}
-
-ribo_ylim <- c(
-  0,
-  ribo_max * 1.05
-)
-
-# ============================================================
-# 10. Create Ribo-seq track
-# ============================================================
-ribo_plus_track <- DataTrack(
-  range = ribo_plus_gr,
-  data = ribo_plus_score_plot,
-  genome = "hg38",
-  chromosome = "chr12",
-  name = "Ribo-seq",
-  type = "histogram",
-  ylim = ribo_ylim,
-  from = start(plot_region),
-  to = end(plot_region)
-)
-
-displayPars(ribo_plus_track) <- list(
-  rotation.title = 0,
-  just.title = "right",
-  background.title = "transparent",
-  col.border.title = "transparent",
-  col.title = "black",
-  cex.title = 1.0,
-  fill = "#4D4D4D",
-  col = "#4D4D4D",
-  lwd = 0,
-  cex.axis = 0.8,
-  fontfamily = "Arial",
-  fontfamily.title = "Arial"
-)
-
-# ============================================================
-# 11. Arrange tracks
-# ============================================================
-ordered_tracks <- tracks_list[groups]
-
-# ============================================================
-# 12. Final plot
-# ============================================================
-plotTracks(
-  c(
-    list(axis_track),
-    ordered_tracks,
-    list(ribo_plus_track),
-    list(tx_track)
-  ),
-  from = start(plot_region),
-  to = end(plot_region),
-  chromosome = "chr12",
-  title.width = 0.6,
-  margin = 10,
-  innerMargin = 4,
-  fontsize = 16,
-  sizes = c(
-    1.0,
-    rep(1, length(ordered_tracks)),
-    1.2,
-    1.2
-  )
-)
-
-
-cairo_pdf(
-  "SP1_CAGE_Ribo.pdf",
-  width = 12,
-  height = 8,
-  family = "Arial"
-)
-
-plotTracks(
-  c(
-    list(axis_track),
-    ordered_tracks,
-    list(ribo_plus_track),
-    list(tx_track)
-  ),
-  from = start(plot_region),
-  to = end(plot_region),
-  chromosome = "chr12",
-  title.width = 0.6,
-  margin = 10,
-  innerMargin = 4,
-  fontsize = 16,
-  sizes = c(
-    1.0,
-    rep(1, length(ordered_tracks)),
-    1.2,
-    1.2
-  )
-)
-
-dev.off()
-
-#-----------------------------
-# ==============================================================================
-# Fig 2B / 2D: Add statistical tests to relative nucleobase usage
-#   (Standalone script; does not modify the main script)
-# ==============================================================================
-# Prerequisite: The main script (CAGE-seq_Analysis.R) has been run up to the
-#   corresponding stage, so sen_seqs, young_seqs, s_highTSSs, and y_highTSSs
-#   (objects used by the original Fig 2B/D plots) exist in the environment.
-#
-# Usage:
-#   1st run: After the P9 vs P3 section of the main script finishes, run
-#            [SECTION 0] + [SECTION B] -> Fig 2B
-#   2nd run: After the P16 vs P12 section of the main script finishes, run
-#            [SECTION D] -> Fig 2D
-#
-# Statistical design (strictly matching the plotted content):
-#   Overall: Nucleotide counts from upregulated and downregulated sharp TSS
-#            sequences form a 2x4 contingency table for a chi-square test
-#            (P value shown in the subtitle).
-#   Per-base: Differences in each base's frequency between the two groups are
-#             tested with prop.test, adjusted across the 4 bases via BH, and
-#             annotated above the corresponding bars (ns / * / ** / ***).
-# ==============================================================================
-
-library(dplyr)
-library(ggplot2)
-library(Biostrings)
-
-# ------------------------------------------------------------------------------
-# SECTION 0: Shared helper function (run once)
-# ------------------------------------------------------------------------------
-base_usage_stats_plot <- function(sen_seqs, young_seqs, s_highTSSs, y_highTSSs,
-                                  up_label, down_label, colors, plot_title) {
-  
-  # Match original code: extract sharp promoter sequences (-40 to +10 bp)
-  # from upregulated/downregulated TSSs
-  up_seqs   <- sen_seqs[rowData(s_highTSSs)$shape == "Sharp"]
-  down_seqs <- young_seqs[rowData(y_highTSSs)$shape == "Sharp"]
-  
-  bases <- c("A", "C", "G", "T")
-  cnt_up   <- colSums(alphabetFrequency(up_seqs,   baseOnly = TRUE)[, bases])
-  cnt_down <- colSums(alphabetFrequency(down_seqs, baseOnly = TRUE)[, bases])
-  
-  # ---- Overall chi-square test (2x4 contingency table: group x base) ----
-  chi <- chisq.test(rbind(Up = cnt_up, Down = cnt_down))
-  
-  # ---- Per-base proportion tests + BH correction ----
-  per_base <- lapply(bases, function(b) {
-    pt <- prop.test(x = c(cnt_up[b], cnt_down[b]),
-                    n = c(sum(cnt_up), sum(cnt_down)))
-    data.frame(Base = b,
-               Freq_up   = as.numeric(cnt_up[b]   / sum(cnt_up)),
-               Freq_down = as.numeric(cnt_down[b] / sum(cnt_down)),
-               p_value = pt$p.value)
-  }) %>% bind_rows()
-  per_base$padj <- p.adjust(per_base$p_value, method = "BH")
-  per_base$sig <- cut(per_base$padj,
-                      breaks = c(-Inf, 0.001, 0.01, 0.05, Inf),
-                      labels = c("***", "**", "*", "ns"))
-  
-  # ---- Print summary statistics to console (for figure legends) ----
-  cat("\n==================================================\n")
-  cat(plot_title, "\n")
-  cat("Sequence counts: upregulated sharp =", length(up_seqs),
-      "; downregulated sharp =", length(down_seqs), "\n")
-  cat(sprintf("Overall chi-square test: chi-squared = %.2f, df = %d, P = %.3e\n",
-              chi$statistic, chi$parameter, chi$p.value))
-  cat("Per-base proportion tests (BH-adjusted):\n")
-  print(per_base, digits = 3)
-  cat("==================================================\n\n")
-  
-  # ---- Data structure matching the original plot: up/down ratio + baseline 1 ----
-  ratio <- (cnt_up / sum(cnt_up)) / (cnt_down / sum(cnt_down))
-  final_df <- bind_rows(
-    data.frame(Base = bases, Ratio = 1, Passage = down_label),
-    data.frame(Base = bases, Ratio = as.numeric(ratio), Passage = up_label)
-  )
-  
-  # Significance label position: above the taller of the two bars (ratio vs. baseline)
-  star_df <- data.frame(
-    Base    = bases,
-    Passage = up_label,
-    Ratio   = as.numeric(ratio),
-    sig     = per_base$sig
-  ) %>%
-    mutate(star_y = pmax(Ratio, 1) + 0.06)
-  
-  y_top <- max(1.35, max(star_df$star_y) + 0.12)
-  
-  p <- ggplot(final_df, aes(x = Base, y = Ratio, fill = Passage)) +
-    geom_bar(stat = "identity",
-             position = position_dodge(width = 0.7),
-             color = "black", width = 0.6) +
-    geom_hline(yintercept = 1, linetype = "dashed",
-               color = "darkgrey", linewidth = 0.8) +
-    geom_text(data = star_df,
-              aes(x = Base, y = star_y, label = sig),
-              inherit.aes = FALSE, size = 5, fontface = "bold") +
-    scale_fill_manual(values = colors) +
-    scale_y_continuous(expand = c(0, 0),
-                       limits = c(0, y_top),
-                       breaks = seq(0, floor(y_top * 10) / 10, 0.1)) +
-    labs(
-      title = plot_title,
-      subtitle = sprintf("Overall chi-square test: P = %.2e; per-base proportion tests with BH correction",
-                         chi$p.value),
-      x = "Nucleotide",
-      y = "Relative Usage"
-    ) +
-    theme_classic() +
-    theme(
-      axis.text = element_text(size = 12, color = "black"),
-      axis.title = element_text(size = 14, face = "bold"),
-      legend.title = element_blank(),
-      legend.position = "top",
-      plot.title = element_text(hjust = 0.5, size = 16, face = "bold"),
-      plot.subtitle = element_text(hjust = 0.5, size = 10)
-    )
-  
-  print(p)
-  invisible(list(chisq = chi, per_base = per_base, plot = p))
-}
-
-# ------------------------------------------------------------------------------
-# SECTION B: Fig 2B (P9 vs P3, pre-senescence stage)
-#   Run this block after the P9 vs P3 section of the main script completes
-# ------------------------------------------------------------------------------
-stats_fig2b <- base_usage_stats_plot(
-  sen_seqs, young_seqs, s_highTSSs, y_highTSSs,
-  up_label = "P9", down_label = "P3",
-  colors = c("P3" = "#00AFBB", "P9" = "#F8766D"),
-  plot_title = "Relative change in base frequency (P9/P3 ratio)"
-)
-
-# ------------------------------------------------------------------------------
-# SECTION D: Fig 2D (P16 vs P12, acceleration stage)
-#   Run this block after the P16 vs P12 section of the main script completes
-#   (objects such as sen_seqs have been updated by the main script)
-# ------------------------------------------------------------------------------
-stats_fig2d <- base_usage_stats_plot(
-  sen_seqs, young_seqs, s_highTSSs, y_highTSSs,
-  up_label = "P16", down_label = "P12",
-  colors = c("P12" = "#00AFBB", "P16" = "#F8766D"),
-  plot_title = "Relative change in base frequency (P16/P12 ratio)"
-)
-
-#------------------------------
-
-#--------FIG 6D--------------------------------------------------------
 
 library(GenomicRanges)
 library(Gviz)

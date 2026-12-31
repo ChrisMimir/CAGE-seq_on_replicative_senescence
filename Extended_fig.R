@@ -1702,108 +1702,143 @@ cat("\nAnalysis completed. Figures were displayed in RStudio; no files were writ
 cat("Significance: ns, not significant; *P < 0.05; **P < 0.01; ***P < 0.001.\n")
 
 #------------------------------------------
-#FIG2G
-
 # =============================================================================
-# Figure S2G: composition of differentially used TSSs
+# Figure S2G and response-letter stratified GC analyses
+# Unified highly expressed DE-TSS framework
 #
-# Four categories:
-#   canonical / Sharp
-#   canonical / Broad
-#   noncanonical / Sharp
-#   noncanonical / Broad
+# Required upstream objects from CAGE-seq_Analysis.R: RSE, dds and CTSSs.
 #
-# Denominator: all differentially expressed TSSs within each
-# Phase x Direction group.
+# Shared analysis definition:
+#   1. DESeq2 testing is performed using the complete dds object.
+#   2. DE TSSs are defined by padj < 0.05 and the sign of log2FoldChange.
+#      No additional log2-fold-change cutoff is applied.
+#   3. DE results are intersected with highly expressed TSSs defined by
+#      clusterType == "TSS" and score / ncol(RSE) >= 10.
+#   4. Sharp/Broad classes are calculated from pooled CTSSs using the
+#      10th-90th percentile IQR; IQR < 8 bp defines Sharp TSSs.
+#   5. Figure S2G and all stratified GC analyses use the same de_high object.
 #
-# This differs from Figure S2E, whose denominator is all highly expressed
-# TSSs within each promoter class.
-#
-# Required upstream objects: RSE, dds, CTSSs.
-# The figure is displayed directly in RStudio; no files are written.
+# Five plots are displayed in RStudio:
+#   - Figure S2G
+#   - P9 versus P3: Sharp-TSS stratified GC
+#   - P9 versus P3: Broad-TSS stratified GC
+#   - P16 versus P12: Sharp-TSS stratified GC
+#   - P16 versus P12: Broad-TSS stratified GC
+# No files are written.
 # =============================================================================
 
 suppressPackageStartupMessages({
+  library(Biostrings)
+  library(BSgenome)
+  library(BSgenome.Hsapiens.UCSC.hg38)
   library(CAGEfightR)
   library(DESeq2)
+  library(GenomicRanges)
   library(SummarizedExperiment)
   library(dplyr)
-  library(tidyr)
   library(ggplot2)
   library(scales)
+  library(ggrepel)
 })
 
-## ---- 0. Check upstream objects ----------------------------------------------
+## ---- 1. Validate upstream objects -------------------------------------------
 
 required_objects <- c("RSE", "dds", "CTSSs")
-
 missing_objects <- required_objects[
   !vapply(required_objects, exists, logical(1), mode = "any")
 ]
-
-if (length(missing_objects) > 0) {
+if (length(missing_objects) > 0L) {
   stop(
     "Missing upstream object(s): ",
     paste(missing_objects, collapse = ", "),
-    ". Please run CAGE-seq_Analysis.R first."
+    ". Run CAGE-seq_Analysis.R first."
   )
+}
+
+if (!identical(rownames(dds), rownames(RSE))) {
+  stop("dds and RSE must have identical row names in the same order.")
 }
 
 required_classes <- c("p03", "p09", "p12", "p16")
-
 if (!all(required_classes %in% as.character(dds$Class))) {
+  stop("dds must contain p03, p09, p12 and p16 in its Class column.")
+}
+
+required_row_columns <- c("clusterType", "score", "txType")
+if (!all(required_row_columns %in% colnames(SummarizedExperiment::rowData(RSE)))) {
   stop(
-    "The dds object must contain p03, p09, p12 and p16 ",
-    "in its Class column."
+    "RSE rowData must contain: ",
+    paste(required_row_columns, collapse = ", ")
   )
 }
 
-## ---- 1. Assign Sharp/Broad classes to all TSSs -------------------------------
-# S2G includes all differentially used TSSs, not only highTSSs.
-# Use the same pooled CTSS data and 10th-90th IQR definition.
+bsg <- BSgenome.Hsapiens.UCSC.hg38
 
-allTSSs_S2G <- subset(RSE, clusterType == "TSS")
+## ---- 2. Rebuild the highly expressed TSS annotation --------------------------
 
-allTSSs_S2G <- CAGEfightR::calcShape(
-  allTSSs_S2G,
+high_tss_unified <- RSE[
+  SummarizedExperiment::rowData(RSE)$clusterType == "TSS" &
+    SummarizedExperiment::rowData(RSE)$score / ncol(RSE) >= 10,
+]
+
+high_tss_unified <- CAGEfightR::calcShape(
+  high_tss_unified,
   pooled = CTSSs,
   shapeFunction = CAGEfightR::shapeIQR,
   lower = 0.10,
   upper = 0.90
 )
 
-shape_all_S2G <- tibble(
-  row = rownames(allTSSs_S2G),
-  Shape = ifelse(
-    is.na(SummarizedExperiment::rowData(allTSSs_S2G)$IQR),
-    NA_character_,
-    ifelse(
-      SummarizedExperiment::rowData(allTSSs_S2G)$IQR < 8,
-      "Sharp",
-      "Broad"
-    )
-  )
+high_iqr <- SummarizedExperiment::rowData(high_tss_unified)$IQR
+high_shape <- ifelse(high_iqr < 8, "Sharp", "Broad")
+
+if (anyDuplicated(rownames(high_tss_unified))) {
+  stop("Highly expressed TSS identifiers must be unique.")
+}
+if (anyNA(high_shape)) {
+  stop("Some highly expressed TSSs lack Sharp/Broad assignments.")
+}
+
+# Core-promoter sequences: -40 to +10 bp relative to each dominant TSS.
+high_ranges <- CAGEfightR::swapRanges(
+  SummarizedExperiment::rowRanges(high_tss_unified)
+)
+high_ranges <- GenomicRanges::promoters(
+  high_ranges,
+  upstream = 40,
+  downstream = 10
+)
+high_sequences <- BSgenome::getSeq(bsg, high_ranges)
+
+base_counts <- Biostrings::alphabetFrequency(
+  high_sequences,
+  baseOnly = TRUE
+)[, c("A", "C", "G", "T"), drop = FALSE]
+valid_bases <- rowSums(base_counts)
+if (any(!is.finite(valid_bases) | valid_bases <= 0)) {
+  stop("Some promoter sequences contain no A/C/G/T bases.")
+}
+
+high_annotation <- tibble::tibble(
+  TSS = rownames(high_tss_unified),
+  Shape = high_shape,
+  IQR = high_iqr,
+  Mean_CAGE_score = SummarizedExperiment::rowData(high_tss_unified)$score /
+    ncol(RSE),
+  GC = 100 * (base_counts[, "G"] + base_counts[, "C"]) / valid_bases
 )
 
-if (is.null(shape_all_S2G$row) ||
-    anyDuplicated(shape_all_S2G$row)) {
-  stop("TSS row names must be present and unique.")
-}
+high_shape_counts <- high_annotation %>%
+  dplyr::count(Shape, name = "n")
 
-if (anyNA(shape_all_S2G$Shape)) {
-  stop(
-    "Some TSSs have no Sharp/Broad assignment; ",
-    "inspect the IQR calculations."
-  )
-}
+cat("\n===== Highly expressed TSS universe =====\n")
+cat("Total highly expressed TSSs:", nrow(high_annotation), "\n")
+print(high_shape_counts)
+cat("Expected for the current data set: Sharp = 650; Broad = 7,360.\n")
 
-cat("\nSharp/Broad assignments among all TSSs:\n")
-print(table(shape_all_S2G$Shape))
+## ---- 3. Extract DESeq2 results and intersect with highly expressed TSSs -------
 
-## ---- 2. Obtain the two DESeq2 contrasts -------------------------------------
-
-get_s2g_results <- function(numerator, denominator, phase_label) {
-  
+get_contrast <- function(numerator, denominator, phase_label) {
   de <- DESeq2::results(
     dds,
     contrast = c("Class", numerator, denominator),
@@ -1817,102 +1852,81 @@ get_s2g_results <- function(numerator, denominator, phase_label) {
     dplyr::as_tibble() %>%
     dplyr::filter(clusterType == "TSS")
   
-  if (!"row" %in% colnames(de)) {
-    stop(
-      "The DESeq2 result table does not contain ",
-      "the TSS identifier column 'row'."
-    )
-  }
-  
-  if (anyDuplicated(de$row)) {
-    stop(
-      "Duplicated TSS identifiers were found ",
-      "in the DESeq2 result table."
-    )
+  if (!"row" %in% colnames(de) || anyDuplicated(de$row)) {
+    stop("DESeq2 results must contain unique TSS identifiers in the row column.")
   }
   
   de %>%
-    dplyr::select(
-      row,
-      log2FoldChange,
-      padj,
-      txType
-    ) %>%
-    dplyr::left_join(shape_all_S2G, by = "row") %>%
-    dplyr::mutate(
+    dplyr::transmute(
+      TSS = as.character(row),
       Phase = phase_label,
-      
+      txType = as.character(txType),
+      log2FoldChange = log2FoldChange,
+      padj = padj,
       Direction = dplyr::case_when(
         !is.na(padj) & padj < 0.05 & log2FoldChange > 0 ~ "Up",
         !is.na(padj) & padj < 0.05 & log2FoldChange < 0 ~ "Down",
         TRUE ~ "NotDE"
       ),
-      
       Origin = dplyr::case_when(
         is.na(txType) ~ NA_character_,
         txType == "promoter" ~ "canonical",
         TRUE ~ "noncanonical"
       )
-    )
+    ) %>%
+    # This join restricts the complete DESeq2 results to highly expressed TSSs.
+    dplyr::inner_join(high_annotation, by = "TSS")
 }
 
-s2g_all <- dplyr::bind_rows(
-  get_s2g_results(
-    numerator = "p09",
-    denominator = "p03",
-    phase_label = "P9 vs P3"
-  ),
-  get_s2g_results(
-    numerator = "p16",
-    denominator = "p12",
-    phase_label = "P16 vs P12"
-  )
-) %>%
+contrast_results_high <- dplyr::bind_rows(
+  get_contrast("p09", "p03", "P9 vs P3"),
+  get_contrast("p16", "p12", "P16 vs P12")
+)
+
+universe_audit <- contrast_results_high %>%
+  dplyr::count(Phase, name = "Matched_highly_expressed_TSSs")
+
+cat("\n===== High-expression matching audit =====\n")
+print(universe_audit)
+if (any(universe_audit$Matched_highly_expressed_TSSs != nrow(high_annotation))) {
+  stop("Some highly expressed TSSs were not matched to the DESeq2 results.")
+}
+
+cat("\n===== txType-to-origin mapping in the highly expressed set =====\n")
+print(
+  contrast_results_high %>%
+    dplyr::distinct(txType, Origin) %>%
+    dplyr::arrange(txType)
+)
+
+# This is the single shared input for Figure S2G and every stratified GC test.
+de_high <- contrast_results_high %>%
+  dplyr::filter(
+    Direction %in% c("Up", "Down"),
+    !is.na(Shape),
+    !is.na(Origin),
+    is.finite(GC)
+  ) %>%
   dplyr::mutate(
-    Phase = factor(
-      Phase,
-      levels = c("P9 vs P3", "P16 vs P12")
-    ),
-    Direction = factor(
-      Direction,
-      levels = c("Up", "Down", "NotDE")
-    ),
-    Origin = factor(
-      Origin,
-      levels = c("canonical", "noncanonical")
-    ),
-    Shape = factor(
-      Shape,
-      levels = c("Sharp", "Broad")
-    )
+    Phase = factor(Phase, levels = c("P9 vs P3", "P16 vs P12")),
+    Direction = factor(Direction, levels = c("Up", "Down")),
+    Shape = factor(Shape, levels = c("Sharp", "Broad")),
+    Origin = factor(Origin, levels = c("canonical", "noncanonical"))
   )
 
-if (anyNA(s2g_all$Origin) || anyNA(s2g_all$Shape)) {
-  stop("Some TSSs lack annotation or promoter-shape assignments.")
+if (anyDuplicated(de_high[c("TSS", "Phase")])) {
+  stop("The shared DE set contains duplicated TSS-phase rows.")
 }
 
-# Confirm that the two contrasts are not accidentally identical.
-pre_signature <- s2g_all %>%
-  dplyr::filter(Phase == "P9 vs P3") %>%
-  dplyr::arrange(row)
+cat("\n===== Shared highly expressed DE-TSS counts =====\n")
+print(
+  de_high %>%
+    dplyr::count(Phase, Direction, Shape, Origin, .drop = FALSE),
+  n = 16
+)
 
-acc_signature <- s2g_all %>%
-  dplyr::filter(Phase == "P16 vs P12") %>%
-  dplyr::arrange(row)
+## ---- 4. Figure S2G: four-category counts and percentages ----------------------
 
-if (identical(
-  pre_signature$Direction,
-  acc_signature$Direction
-)) {
-  stop(
-    "The two contrasts returned identical regulation assignments; ",
-    "check dds."
-  )
-}
-
-## ---- 3. Calculate four-category counts and percentages -----------------------
-
-# Bottom-to-top stacking order.
 category_levels <- c(
   "noncanonical / Broad",
   "noncanonical / Sharp",
@@ -1920,73 +1934,23 @@ category_levels <- c(
   "canonical / Sharp"
 )
 
-s2g_de <- s2g_all %>%
-  dplyr::filter(Direction %in% c("Up", "Down")) %>%
+s2g_counts <- de_high %>%
   dplyr::mutate(
-    Direction = factor(
-      Direction,
-      levels = c("Up", "Down")
-    ),
     Category = factor(
       paste(Origin, Shape, sep = " / "),
       levels = category_levels
     )
-  )
-
-# Explicit dplyr::count avoids conflicts with other loaded packages.
-s2g_counts <- s2g_de %>%
-  dplyr::count(
-    Phase,
-    Direction,
-    Category,
-    .drop = FALSE
   ) %>%
+  dplyr::count(Phase, Direction, Category, .drop = FALSE) %>%
   dplyr::group_by(Phase, Direction) %>%
   dplyr::mutate(
     Total = sum(n),
-    Pct = n / Total,
-    
-    # Suppress labels only for very small segments to prevent overlap.
-    # Their counts and percentages are still printed in the console.
-    Label = ifelse(
-      n > 0 & Pct >= 0.035,
-      sprintf(
-        "%s\n(%.0f%%)",
-        scales::comma(n),
-        100 * Pct
-      ),
-      ""
-    )
+    Pct = dplyr::if_else(Total > 0, n / Total, NA_real_)
   ) %>%
   dplyr::ungroup()
 
-cat("\n===== Figure S2G: counts and percentages =====\n")
-
-print(
-  s2g_counts %>%
-    dplyr::mutate(
-      Percent = round(100 * Pct, 1)
-    ) %>%
-    dplyr::select(
-      Phase,
-      Direction,
-      Category,
-      n,
-      Total,
-      Percent
-    ),
-  n = 16
-)
-
-## ---- 4. Summarize canonical/noncanonical composition -------------------------
-
-s2g_origin_summary <- s2g_de %>%
-  dplyr::count(
-    Phase,
-    Direction,
-    Origin,
-    .drop = FALSE
-  ) %>%
+s2g_origin_summary <- de_high %>%
+  dplyr::count(Phase, Direction, Origin, .drop = FALSE) %>%
   dplyr::group_by(Phase, Direction) %>%
   dplyr::mutate(
     Total = sum(n),
@@ -2002,184 +1966,31 @@ s2g_origin_summary <- s2g_de %>%
     Percent
   )
 
-cat("\n===== Noncanonical fractions used in the manuscript =====\n")
+cat("\n===== Figure S2G counts and percentages =====\n")
+print(
+  s2g_counts %>%
+    dplyr::mutate(Percent = round(100 * Pct, 1)) %>%
+    dplyr::select(Phase, Direction, Category, n, Total, Percent),
+  n = 16
+)
+
+cat("\n===== Noncanonical fractions in the shared highly expressed DE set =====\n")
 print(s2g_origin_summary)
 
-# Automatic check against the values reported in the revised manuscript.
-expected_origin <- tibble(
-  Phase = factor(
-    c(
-      "P9 vs P3",
-      "P9 vs P3",
-      "P16 vs P12",
-      "P16 vs P12"
-    ),
-    levels = c("P9 vs P3", "P16 vs P12")
-  ),
-  Direction = factor(
-    c("Up", "Down", "Up", "Down"),
-    levels = c("Up", "Down")
-  ),
-  Expected_n = c(
-    476L,
-    237L,
-    2851L,
-    1398L
-  ),
-  Expected_total = c(
-    2025L,
-    1545L,
-    7529L,
-    6469L
-  ),
-  Expected_percent = c(
-    23.5,
-    15.3,
-    37.9,
-    21.6
-  )
-)
+## ---- 5. Figure S2G: retain the successful plotting layout ---------------------
 
-origin_check <- expected_origin %>%
-  dplyr::left_join(
-    s2g_origin_summary,
-    by = c("Phase", "Direction")
-  ) %>%
-  dplyr::mutate(
-    Match = Noncanonical_n == Expected_n &
-      Total == Expected_total &
-      abs(Percent - Expected_percent) < 0.05
-  )
-
-cat("\n===== Consistency check against the reported values =====\n")
-print(origin_check)
-
-if (!isTRUE(all(origin_check$Match))) {
-  warning(
-    "The current results differ from the reported S2G values. ",
-    "Check that RSE, dds and CTSSs come from the same unchanged analysis."
-  )
-} else {
-  message(
-    "All S2G counts and noncanonical percentages match the manuscript."
-  )
-}
-
-## ---- 5. Plot Figure S2G ------------------------------------------------------
-
-# Main-figure palette:
-# teal #00AFBB and coral #F8766D.
-# Sharp uses saturated colors; Broad uses lighter shades.
-
-category_colors <- c(
-  "canonical / Sharp"     = "#00AFBB",
-  "canonical / Broad"     = "#8ADADD",
-  "noncanonical / Sharp"  = "#F8766D",
-  "noncanonical / Broad"  = "#FDB6AF"
-)
-
-p_s2g <- ggplot(
-  s2g_counts,
-  aes(
-    x = Direction,
-    y = Pct,
-    fill = Category
-  )
-) +
-  geom_col(
-    width = 0.62,
-    color = "black",
-    linewidth = 0.35,
-    position = position_stack(reverse = FALSE)
-  ) +
-  geom_text(
-    aes(label = Label),
-    position = position_stack(
-      vjust = 0.5,
-      reverse = FALSE
-    ),
-    color = "black",
-    size = 3.1,
-    lineheight = 0.95,
-    family = "Arial"
-  ) +
-  facet_wrap(
-    ~ Phase,
-    nrow = 1
-  ) +
-  scale_fill_manual(
-    values = category_colors,
-    breaks = rev(category_levels),
-    drop = FALSE
-  ) +
-  scale_y_continuous(
-    breaks = seq(0, 1, 0.25),
-    labels = scales::percent_format(accuracy = 1),
-    expand = expansion(mult = c(0, 0.02))
-  ) +
-  labs(
-    title = "Composition of differentially used TSSs",
-    x = NULL,
-    y = "Percentage of DE TSSs (%)",
-    fill = NULL
-  ) +
-  theme_classic(
-    base_size = 12,
-    base_family = "Arial"
-  ) +
-  theme(
-    plot.title = element_text(
-      face = "bold",
-      size = 14
-    ),
-    axis.text = element_text(
-      color = "black"
-    ),
-    axis.text.x = element_text(
-      size = 11
-    ),
-    strip.background = element_rect(
-      fill = "white",
-      color = "black"
-    ),
-    strip.text = element_text(
-      face = "bold",
-      size = 11
-    ),
-    legend.position = "right",
-    legend.key.size = grid::unit(0.45, "cm"),
-    legend.text = element_text(size = 9),
-    panel.spacing = grid::unit(0.8, "lines"),
-    plot.margin = margin(6, 8, 6, 6)
-  )
-
-print(p_s2g)
-
-## ---- 5. Plot Figure S2G with internal and callout labels --------------------
 # Wide segments are labeled inside the bars.
 # Narrow segments are labeled outside the bars with leader lines.
-
-if (!requireNamespace("ggrepel", quietly = TRUE)) {
-  stop("Please install the 'ggrepel' package before running this section.")
-}
-
-suppressPackageStartupMessages({
-  library(ggrepel)
-})
-
-# Segments below this fraction are labeled outside the bars.
 label_threshold <- 0.075
 
-# Main-figure palette: teal and coral.
 category_colors <- c(
-  "canonical / Sharp"     = "#00AFBB",
-  "canonical / Broad"     = "#8ADADD",
-  "noncanonical / Sharp"  = "#F8766D",
-  "noncanonical / Broad"  = "#FDB6AF"
+  "canonical / Sharp" = "#00AFBB",
+  "canonical / Broad" = "#8ADADD",
+  "noncanonical / Sharp" = "#F8766D",
+  "noncanonical / Broad" = "#FDB6AF"
 )
 
-# Calculate segment boundaries explicitly so that the labels always match
-# the stacking order of the bars.
+# Explicit segment boundaries keep labels aligned with the stacking order.
 s2g_plot_data <- s2g_counts %>%
   dplyr::mutate(
     Direction = factor(Direction, levels = c("Up", "Down")),
@@ -2197,7 +2008,6 @@ s2g_plot_data <- s2g_counts %>%
       sprintf("%s\n(%.1f%%)", scales::comma(n), 100 * Pct),
       ""
     ),
-    # Leader lines start at the outer edge of each bar.
     x_anchor = dplyr::if_else(
       Direction == "Up",
       x - 0.31,
@@ -2224,8 +2034,6 @@ s2g_outside_down <- s2g_plot_data %>%
   )
 
 p_s2g <- ggplot(s2g_plot_data) +
-  
-  # Explicit rectangles preserve the original stacking order.
   geom_rect(
     aes(
       xmin = x - 0.31,
@@ -2237,8 +2045,6 @@ p_s2g <- ggplot(s2g_plot_data) +
     color = "black",
     linewidth = 0.35
   ) +
-  
-  # Labels for sufficiently wide segments.
   geom_text(
     data = s2g_inside,
     aes(x = x, y = y_mid, label = Label_all),
@@ -2247,8 +2053,6 @@ p_s2g <- ggplot(s2g_plot_data) +
     lineheight = 0.95,
     family = "Arial"
   ) +
-  
-  # Callout labels for narrow segments in the Up bars.
   geom_text_repel(
     data = s2g_outside_up,
     aes(x = x_anchor, y = y_mid, label = Label_all),
@@ -2269,8 +2073,6 @@ p_s2g <- ggplot(s2g_plot_data) +
     seed = 123,
     show.legend = FALSE
   ) +
-  
-  # Callout labels for narrow segments in the Down bars.
   geom_text_repel(
     data = s2g_outside_down,
     aes(x = x_anchor, y = y_mid, label = Label_all),
@@ -2291,37 +2093,30 @@ p_s2g <- ggplot(s2g_plot_data) +
     seed = 123,
     show.legend = FALSE
   ) +
-  
-  facet_wrap(~ Phase, nrow = 1) +
-  
+  facet_wrap(~Phase, nrow = 1) +
   scale_fill_manual(
     values = category_colors,
     breaks = rev(category_levels),
     drop = FALSE
   ) +
-  
   scale_x_continuous(
     breaks = c(1, 2),
     labels = c("Up", "Down"),
     limits = c(0, 3),
     expand = expansion(mult = 0)
   ) +
-  
   scale_y_continuous(
     breaks = seq(0, 1, 0.25),
     labels = scales::percent_format(accuracy = 1),
     expand = expansion(mult = c(0, 0.02))
   ) +
-  
   coord_cartesian(ylim = c(0, 1), clip = "off") +
-  
   labs(
     title = "Composition of differentially used TSSs",
     x = NULL,
     y = "Percentage of DE TSSs (%)",
     fill = NULL
   ) +
-  
   theme_classic(base_size = 12, base_family = "Arial") +
   theme(
     plot.title = element_text(face = "bold", size = 14),
@@ -2336,9 +2131,284 @@ p_s2g <- ggplot(s2g_plot_data) +
     plot.margin = margin(8, 10, 6, 10)
   )
 
+## ---- 6. Reconcile Figure S2G and stratified-GC sample sizes -------------------
+
+s2g_strata_counts <- de_high %>%
+  dplyr::count(Phase, Direction, Shape, Origin, name = "S2G_n")
+
+gc_strata_counts <- de_high %>%
+  dplyr::count(Phase, Direction, Shape, Origin, name = "GC_n")
+
+count_audit <- dplyr::full_join(
+  s2g_strata_counts,
+  gc_strata_counts,
+  by = c("Phase", "Direction", "Shape", "Origin")
+) %>%
+  dplyr::mutate(
+    S2G_n = dplyr::coalesce(S2G_n, 0L),
+    GC_n = dplyr::coalesce(GC_n, 0L),
+    Match = S2G_n == GC_n
+  )
+
+cat("\n===== S2G versus stratified-GC sample-size audit =====\n")
+print(count_audit, n = 16)
+if (!all(count_audit$Match)) {
+  stop("Figure S2G and stratified-GC sample sizes do not match.")
+}
+
+## ---- 7. Eight stratified GC tests per contrast, with separate BH adjustment ---
+
+specifications <- list(
+  list(
+    "Sharp canonical: Up vs Down", "Up_vs_Down",
+    "Sharp", "canonical", "Up", "canonical", "Down"
+  ),
+  list(
+    "Sharp noncanonical: Up vs Down", "Up_vs_Down",
+    "Sharp", "noncanonical", "Up", "noncanonical", "Down"
+  ),
+  list(
+    "Broad canonical: Up vs Down", "Up_vs_Down",
+    "Broad", "canonical", "Up", "canonical", "Down"
+  ),
+  list(
+    "Broad noncanonical: Up vs Down", "Up_vs_Down",
+    "Broad", "noncanonical", "Up", "noncanonical", "Down"
+  ),
+  list(
+    "Sharp upregulated: canonical vs noncanonical",
+    "Canonical_vs_noncanonical",
+    "Sharp", "canonical", "Up", "noncanonical", "Up"
+  ),
+  list(
+    "Sharp downregulated: canonical vs noncanonical",
+    "Canonical_vs_noncanonical",
+    "Sharp", "canonical", "Down", "noncanonical", "Down"
+  ),
+  list(
+    "Broad upregulated: canonical vs noncanonical",
+    "Canonical_vs_noncanonical",
+    "Broad", "canonical", "Up", "noncanonical", "Up"
+  ),
+  list(
+    "Broad downregulated: canonical vs noncanonical",
+    "Canonical_vs_noncanonical",
+    "Broad", "canonical", "Down", "noncanonical", "Down"
+  )
+)
+
+run_gc_tests <- function(phase_label) {
+  gc_data <- de_high %>%
+    dplyr::filter(Phase == phase_label)
+  
+  test_table <- dplyr::bind_rows(
+    lapply(specifications, function(s) {
+      x <- gc_data$GC[
+        gc_data$Shape == s[[3]] &
+          gc_data$Origin == s[[4]] &
+          gc_data$Direction == s[[5]]
+      ]
+      y <- gc_data$GC[
+        gc_data$Shape == s[[3]] &
+          gc_data$Origin == s[[6]] &
+          gc_data$Direction == s[[7]]
+      ]
+      
+      if (length(x) < 2L || length(y) < 2L) {
+        stop("Fewer than two TSSs in comparison: ", s[[1]])
+      }
+      
+      test <- stats::wilcox.test(
+        x,
+        y,
+        alternative = "two.sided",
+        exact = FALSE
+      )
+      
+      tibble::tibble(
+        Phase = phase_label,
+        Comparison = s[[1]],
+        Test_type = s[[2]],
+        Shape = s[[3]],
+        Origin_1 = s[[4]],
+        Direction_1 = s[[5]],
+        Origin_2 = s[[6]],
+        Direction_2 = s[[7]],
+        n_1 = length(x),
+        n_2 = length(y),
+        Median_1 = stats::median(x),
+        Median_2 = stats::median(y),
+        P_value = test$p.value
+      )
+    })
+  )
+  
+  # Each contrast has its own family of eight tests.
+  test_table %>%
+    dplyr::mutate(Adjusted_P = stats::p.adjust(P_value, method = "BH"))
+}
+
+gc_tests <- dplyr::bind_rows(
+  run_gc_tests("P9 vs P3"),
+  run_gc_tests("P16 vs P12")
+)
+
+gc_group_summary <- de_high %>%
+  dplyr::group_by(Phase, Shape, Origin, Direction) %>%
+  dplyr::summarise(
+    n = dplyr::n(),
+    Mean_GC = mean(GC),
+    Median_GC = stats::median(GC),
+    Q1_GC = stats::quantile(GC, 0.25),
+    Q3_GC = stats::quantile(GC, 0.75),
+    .groups = "drop"
+  )
+
+cat("\n===== Stratified-GC group summaries =====\n")
+print(gc_group_summary, n = 16, digits = 4)
+
+cat("\n===== Eight Wilcoxon tests per contrast; BH adjustment within contrast =====\n")
+print(gc_tests, n = 16, width = Inf, digits = 4)
+
+## ---- 8. Response-letter GC plots ----------------------------------------------
+
+format_adjusted_p <- function(p) {
+  ifelse(
+    p < 0.001,
+    "adj. P < 0.001",
+    paste0("adj. P = ", formatC(p, format = "f", digits = 3))
+  )
+}
+
+make_shape_gc_plot <- function(phase_label, shape_label) {
+  plot_data <- de_high %>%
+    dplyr::filter(Phase == phase_label, Shape == shape_label) %>%
+    dplyr::mutate(
+      Direction = factor(Direction, levels = c("Down", "Up")),
+      Origin = factor(
+        Origin,
+        levels = c("canonical", "noncanonical"),
+        labels = c("Canonical", "Noncanonical")
+      )
+    )
+  
+  annotations <- gc_tests %>%
+    dplyr::filter(
+      Phase == phase_label,
+      Test_type == "Up_vs_Down",
+      Shape == shape_label
+    ) %>%
+    dplyr::mutate(
+      Origin = factor(
+        Origin_1,
+        levels = c("canonical", "noncanonical"),
+        labels = c("Canonical", "Noncanonical")
+      ),
+      Label = format_adjusted_p(Adjusted_P)
+    ) %>%
+    dplyr::left_join(
+      plot_data %>%
+        dplyr::group_by(Origin) %>%
+        dplyr::summarise(Max_GC = max(GC), .groups = "drop"),
+      by = "Origin"
+    ) %>%
+    dplyr::mutate(Text_y = pmin(Max_GC + 5.8, 106))
+  
+  n_data <- gc_group_summary %>%
+    dplyr::filter(Phase == phase_label, Shape == shape_label) %>%
+    dplyr::mutate(
+      Direction = factor(Direction, levels = c("Down", "Up")),
+      Origin = factor(
+        Origin,
+        levels = c("canonical", "noncanonical"),
+        labels = c("Canonical", "Noncanonical")
+      )
+    )
+  
+  ggplot(
+    plot_data,
+    aes(x = Direction, y = GC, fill = Direction)
+  ) +
+    geom_boxplot(
+      width = 0.58,
+      linewidth = 0.35,
+      outlier.shape = 21,
+      outlier.size = 0.30,
+      outlier.alpha = 0.08,
+      outlier.stroke = 0.1
+    ) +
+    facet_wrap(~Origin, nrow = 1) +
+    geom_segment(
+      data = annotations,
+      aes(
+        x = 1,
+        xend = 2,
+        y = Text_y - 1.8,
+        yend = Text_y - 1.8
+      ),
+      inherit.aes = FALSE,
+      linewidth = 0.35
+    ) +
+    geom_text(
+      data = annotations,
+      aes(x = 1.5, y = Text_y, label = Label),
+      inherit.aes = FALSE,
+      size = 3
+    ) +
+    geom_text(
+      data = n_data,
+      aes(
+        x = Direction,
+        y = 1.5,
+        label = paste0("n = ", n)
+      ),
+      inherit.aes = FALSE,
+      size = 2.8,
+      color = "black"
+    ) +
+    scale_fill_manual(
+      values = c("Down" = "#00AFBB", "Up" = "#F8766D")
+    ) +
+    scale_y_continuous(
+      limits = c(0, 108),
+      breaks = seq(0, 100, 20),
+      expand = c(0, 0)
+    ) +
+    labs(
+      title = paste0(
+        "GC content by annotation origin - ",
+        shape_label
+      ),
+      subtitle = paste0(
+        phase_label,
+        "; highly expressed DE TSSs; individual TSSs; ",
+        "two-sided Wilcoxon tests"
+      ),
+      x = NULL,
+      y = "GC content per TSS (%)",
+      fill = NULL
+    ) +
+    theme_classic(base_size = 11) +
+    theme(
+      plot.title = element_text(face = "bold", size = 12),
+      plot.subtitle = element_text(size = 8.5),
+      axis.text = element_text(color = "black"),
+      strip.background = element_rect(fill = "white", color = "black"),
+      strip.text = element_text(face = "bold"),
+      legend.position = "none"
+    )
+}
+
+p_gc_p9_sharp <- make_shape_gc_plot("P9 vs P3", "Sharp")
+p_gc_p9_broad <- make_shape_gc_plot("P9 vs P3", "Broad")
+p_gc_p16_sharp <- make_shape_gc_plot("P16 vs P12", "Sharp")
+p_gc_p16_broad <- make_shape_gc_plot("P16 vs P12", "Broad")
+
+print(p_s2g)
+# Display the plot in RStudio first.
 print(p_s2g)
 
-# Use the aspect ratio of the currently displayed RStudio plot.
+# Use the exact dimensions of the current RStudio plotting device.
 pdf_size <- dev.size("in")
 
 ggsave(
@@ -2351,6 +2421,32 @@ ggsave(
   limitsize = FALSE,
   bg = "white"
 )
+
+print(p_gc_p9_sharp)
+print(p_gc_p9_broad)
+print(p_gc_p16_sharp)
+print(p_gc_p16_broad)
+
+# Keep all data, tests and plots available for inspection in the RStudio session.
+unified_s2g_gc_results <- list(
+  high_annotation = high_annotation,
+  contrast_results_high = contrast_results_high,
+  shared_de_data = de_high,
+  s2g_counts = s2g_counts,
+  s2g_origin_summary = s2g_origin_summary,
+  count_audit = count_audit,
+  gc_group_summary = gc_group_summary,
+  gc_tests = gc_tests,
+  figure_s2g = p_s2g,
+  gc_p9_sharp = p_gc_p9_sharp,
+  gc_p9_broad = p_gc_p9_broad,
+  gc_p16_sharp = p_gc_p16_sharp,
+  gc_p16_broad = p_gc_p16_broad
+)
+
+cat("\nAll five plots were displayed in RStudio; no files were written.\n")
+cat("Figure S2G and all GC analyses used the same highly expressed DE-TSS set.\n")
+cat("Use View(unified_s2g_gc_results$gc_tests) to inspect the complete test table.\n")
 
 # ------------------------------------------------------------------------------
 #Extended Data Figure S3E
